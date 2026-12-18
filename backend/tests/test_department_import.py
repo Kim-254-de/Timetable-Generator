@@ -238,3 +238,163 @@ def test_import_needs_a_published_department(client, teaching):
     teaching.waiting("DCOMP", "Computer Science")
     refused = client.post(f"/api/terms/{term_id}/departments/import")
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "NOTHING_PUBLISHED"
+
+
+def common_unit(teaching: FakeTeaching) -> None:
+    """
+    COSC 103 is a common unit: Computer Science services Commerce with it, and Business lists it for
+    Commerce and Procurement, the same lecturer in both (Business has no staff number for her yet).
+    Business also lists Commerce Y1S1 with a higher number. A second COSC 103 class has another lecturer.
+    """
+    teaching.courses = [
+        course("c-bcom-cs", "DCOMP", "BCOM", 75),
+        course("c-bcom-bus", "DBUS", "BCOM", 80),
+        course("c-bplm", "DBUS", "BPLM", 60),
+        course("c-cs1", "DCOMP", "BSC.CS", 120),
+    ]
+    teaching.publish(
+        "DCOMP",
+        "Computer Science",
+        [
+            unit(
+                "u-cs-103",
+                "COSC 103",
+                ["c-bcom-cs", "c-cs1"],
+                [
+                    group("g-cs-a", "GR A", [("c-bcom-cs", 75)], "STF/7", "Ms. Cy Sample (FT)"),
+                    group("g-cs-b", "GR B", [("c-cs1", 120)], "STF/8", "Dr. Bea Example (FT)"),
+                ],
+            )
+        ],
+    )
+    teaching.publish(
+        "DBUS",
+        "Business",
+        [
+            unit(
+                "u-bus-103",
+                "COSC 103",
+                ["c-bcom-bus", "c-bplm"],
+                [group("g-bus", "", [("c-bcom-bus", 80), ("c-bplm", 60)], None)],
+            ),
+            unit("u-bus-101", "BCOM 101", ["c-bcom-bus"], [group("g-bus-101", "", [("c-bcom-bus", 80)], "STF/30")]),
+        ],
+    )
+    # Business names her by name only.
+    bus = next(d for d in teaching.published if d["code"] == "DBUS")
+    bus["units"][0]["groups"][0]["lecturer"] = {
+        "staff_number": None,
+        "name": "Cy Sample (FT)",
+        "employment_type": "full_time",
+    }
+
+
+def test_a_common_unit_with_one_lecturer_is_one_class_for_every_department(client, teaching, db):
+    sign_in(client)
+    term_id = new_term(client)
+    common_unit(teaching)
+    result = ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    assert result["merged"] == [
+        {"unit": "COSC 103", "lecturer": "Ms. Cy Sample (FT)", "kept_in": "DBUS", "departments": ["DBUS", "DCOMP"]}
+    ]
+    # One Commerce class row, with the higher number of the two departments'.
+    rows = {r["label"]: r for r in ok(client.get(f"/api/terms/{term_id}/class-rows"))}
+    assert sorted(rows) == ["BCOM Y1S1", "BPLM Y1S1", "BSC.CS Y1S1"]
+    assert rows["BCOM Y1S1"]["student_count"] == 80
+
+    found = ok(client.get(f"/api/terms/{term_id}/offerings"))
+    assert sorted(o["unit_code"] for o in found) == ["BCOM 101", "COSC 103", "COSC 103"]  # COSC 103 for each department
+    groups = [
+        (g["label"], g["student_count"], g["lecturer_staff_number"], sorted(m["label"] for m in g["members"]))
+        for o in found
+        if o["unit_code"] == "COSC 103"
+        for g in o["groups"]
+    ]
+    # Business's class holds Computer Science's Commerce students too (one class row, the larger number),
+    # with the lecturer's staff number from Computer Science's list;
+    # Computer Science keeps only its class with another lecturer.
+    assert sorted(groups) == [
+        ("", 140, "STF/7", ["BCOM Y1S1", "BPLM Y1S1"]),
+        ("GR B", 120, "STF/8", ["BSC.CS Y1S1"]),
+    ]
+
+    # Importing again changes nothing.
+    again = ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    assert again["units"] == {} and again["class_rows"] == {"added": [], "changed": [], "removed": []}
+
+    # One session a week for the common class, not one per department.
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run
+    sessions = list(db.scalars(select(DraftSession).where(DraftSession.draft_id == uuid.UUID(run["draft_id"]))))
+    # Business's COSC 103 (the common class) and Computer Science's other one, each with its own key.
+    assert sorted(s.key.split("-")[0] for s in sessions) == ["BCOM101", "COSC103", "COSC103.DCOMP"]
+
+
+def test_groups_of_one_department_or_without_a_lecturer_are_not_merged():
+    from app.services.allocator_import import merge_common_groups
+
+    published = [
+        {
+            "code": "DEDU",
+            "units": [
+                unit(
+                    "u1",
+                    "EDFO 112",
+                    ["a"],
+                    [
+                        group("g1", "GR A1", [("a", 165)], None, "Eve Teacher"),
+                        group("g2", "GR U", [("a", 129)], None, "Eve Teacher"),
+                    ],
+                )
+            ],
+        },
+        {"code": "DCOMP", "units": [unit("u2", "EDFO 112", ["b"], [group("g3", "", [("b", 30)], None)])]},
+    ]
+    # Eve's two groups are Education's own split; Computer Science's class has no lecturer.
+    for g in published[0]["units"][0]["groups"]:
+        g["lecturer"] = {"staff_number": None, "name": "Dr. Eve Teacher (FT)"}
+    published[1]["units"][0]["groups"][0]["lecturer"] = None
+    assert merge_common_groups(published) == []
+    assert [len(u["groups"]) for d in published for u in d["units"]] == [2, 1]
+
+
+def test_two_units_under_one_code_are_timetabled_apart(client, teaching, db):
+    """
+    Two departments each list COSC 103 as a whole class with different lecturers, and Computer Science
+    uses DIIT 0275 for two units: every one of them gets its own sessions (no key is shared).
+    """
+    sign_in(client)
+    term_id = new_term(client)
+    teaching.courses = [
+        course("c-cs", "DCOMP", "BSC.CS", 60),
+        course("c-dip1", "DCOMP", "DIIT", 3),
+        course("c-dip2", "DCOMP", "DIIT", 5, year=2),
+        course("c-bus", "DBUS", "BCOM", 80),
+    ]
+    cs_units = [
+        unit("u-cs-103", "COSC 103", ["c-cs"], [group("g1", "", [("c-cs", 60)], "STF/1", "Ann Coder")]),
+        unit("u-diit-a", "DIIT 0275", ["c-dip1"], [group("g2", "", [("c-dip1", 3)], "STF/2", "Pat Desk")]),
+        unit("u-diit-b", "DIIT 0275", ["c-dip2"], [group("g3", "", [("c-dip2", 5)], "STF/2", "Pat Desk")]),
+    ]
+    cs_units[1]["title"] = "Desktop Applications Development"
+    cs_units[2]["title"] = "Computerized Accounting"
+    teaching.publish("DCOMP", "Computer Science", cs_units)
+    teaching.publish(
+        "DBUS",
+        "Business",
+        [unit("u-bus-103", "COSC 103", ["c-bus"], [group("g4", "", [("c-bus", 80)], "STF/3", "Bo Ledger")])],
+    )
+    result = ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    # DIIT 0275's two units have one lecturer, but they're different units: not merged.
+    assert result["merged"] == []
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run
+    keys = sorted(
+        s.key for s in db.scalars(select(DraftSession).where(DraftSession.draft_id == uuid.UUID(run["draft_id"])))
+    )
+    assert keys == [
+        "COSC103-MAIN-1",
+        "COSC103.DCOMP-MAIN-1",
+        "DIIT0275-MAIN-1",
+        "DIIT0275.DCOMPDESKTOPAPPLI-MAIN-1",
+    ]

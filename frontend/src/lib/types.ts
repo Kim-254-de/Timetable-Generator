@@ -216,6 +216,8 @@ export interface ImportResult {
   departments: string[]
   class_rows: ImportChanges
   units: Record<string, ImportChanges>
+  /** Common units: the same unit with the same lecturer in several departments' lists, taught as one class. */
+  merged?: { unit: string; lecturer: string; kept_in: string; departments: string[] }[]
   not_published: { code: string; name: string }[]
 }
 

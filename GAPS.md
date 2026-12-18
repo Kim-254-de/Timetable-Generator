@@ -124,4 +124,13 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 <!-- Add F-<n> entries here: endpoints or fields added, renamed or removed; changed error codes,
      enums, auth or limits; anything a screen now shows wrongly; anything you noticed in the UI. -->
 
-_Nothing yet._
+### F-1 · Medium · Common units across departments are one class; one class row per label
+- **Raised:** 2026-12-19, backend   **Status:** done (frontend on branch feature/common-units-across-departments)
+- **What changed:** Smart Attendance now lets several departments list the same unit and the same class (its F-15). On `POST /api/terms/{id}/departments/import`:
+  - a class listed by several departments ("BCOM Y1S2" by Business and by Computer Science) is one class row, with the higher of their numbers;
+  - each department's unit is its own offering (a second department's COSC 103 no longer takes over the first's);
+  - the same unit with the same lecturer (same staff number, or the same name without title and FT/PT) in several departments' lists is one group: kept in the department whose group has the most students, with every department's classes, so it gets one session and one room for all (user's rule). A department left with no group of that unit doesn't import it. Groups without a lecturer, and two groups of one department, are never merged.
+  - the import result has a new `merged: [{ unit, lecturer, kept_in, departments }]`.
+  - two units with one code in a term (two departments' COSC 103, or a code a department uses for two units with different titles) never share a session key: the first, by department code then title, keeps `COSC103-…`; another is tagged `COSC103.DBUS-…` (with a short title when its department has two). Units with different titles never merge.
+- **Why it matters:** the Departments tab's import summary lists the common units (done in `DepartmentSubmissions.tsx`).
+- **Done when:** nothing further.
