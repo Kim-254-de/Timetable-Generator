@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ClassRow, Draft, Group, RunMode, Snapshot, Term, UnitOffering
+from app.models import ClassRow, Department, Draft, Group, RunMode, Snapshot, Term, UnitOffering
 from app.solver.model import (
     DAYS,
     Placement,
@@ -48,11 +48,51 @@ def room_type_for(unit_code: str, own_type: str, students: int, largest: dict[st
     return own_type if own_type != "lab" else "lecture_hall"
 
 
-def session_key(unit_code: str, group_label: str, index: int) -> str:
-    """Stable across drafts and versions: 'COSC 103', 'GR A', 0 -> 'COSC103-GRA-1'."""
+def session_key(unit_code: str, group_label: str, index: int, tag: str = "") -> str:
+    """
+    Stable across drafts and versions: 'COSC 103', 'GR A', 0 -> 'COSC103-GRA-1'. `tag` tells apart a
+    second unit with the same code in the term (another department's COSC 103, or one code a
+    department uses for two units): 'COSC103.DBUS-MAIN-1'.
+    """
     unit = re.sub(r"[^A-Za-z0-9]", "", unit_code).upper()
+    if tag:
+        unit = f"{unit}.{tag}"
     group = re.sub(r"[^A-Za-z0-9]", "", group_label).upper() or "MAIN"
     return f"{unit}-{group}-{index + 1}"
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", text).upper()
+
+
+def offering_tags(offerings: list[UnitOffering], department_codes: dict[int, str]) -> dict[uuid.UUID, str]:
+    """
+    Units sharing a code in one term each need their own session keys: the first (by department
+    code, then title) keeps the plain code; another is tagged with its department's code, and with
+    its title when its department has two units under the code.
+    """
+    by_code: dict[str, list[UnitOffering]] = {}
+    for o in offerings:
+        by_code.setdefault(_plain(o.unit_code), []).append(o)
+    tags: dict[uuid.UUID, str] = {}
+    for same in by_code.values():
+        if len(same) < 2:
+            continue
+        ordered = sorted(
+            same, key=lambda o: (department_codes.get(o.owning_department_id, ""), o.unit_name or "", str(o.id))
+        )
+        used: set[str] = set()
+        for o in ordered[1:]:
+            tag = _plain(department_codes.get(o.owning_department_id, ""))
+            if sum(1 for x in same if x.owning_department_id == o.owning_department_id) > 1:
+                tag += _plain(o.unit_name or "")[:12]
+            base, n = tag or "X", 2
+            tag = base
+            while tag in used:
+                tag, n = f"{base}{n}", n + 1
+            used.add(tag)
+            tags[o.id] = tag
+    return tags
 
 
 def start_slot(day: str, start_time: str) -> int:
@@ -124,15 +164,17 @@ def build_problem(
     sessions: list[SolverSession] = []
     groups: dict[str, Group] = {}
     offerings: dict[str, UnitOffering] = {}
-    for offering in db.scalars(
-        select(UnitOffering).where(UnitOffering.term_id == term.id).order_by(UnitOffering.unit_code)
-    ):
+    term_offerings = list(
+        db.scalars(select(UnitOffering).where(UnitOffering.term_id == term.id).order_by(UnitOffering.unit_code))
+    )
+    tags = offering_tags(term_offerings, {d.id: d.code for d in db.scalars(select(Department))})
+    for offering in term_offerings:
         lengths = offering.session_lengths()
         for group in offering.groups:
             if not group.members:
                 continue
             for index, length in enumerate(lengths):
-                key = session_key(offering.unit_code, group.label, index)
+                key = session_key(offering.unit_code, group.label, index, tags.get(offering.id, ""))
                 pinned = previous = None
                 lecturer = group.lecturer_staff_number
                 if mode == RunMode.RESOLVE and keep_published and key in published:

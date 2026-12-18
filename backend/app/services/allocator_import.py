@@ -214,9 +214,23 @@ def _lecturer_keys(g: dict[str, Any]) -> list[str]:
         keys.append(f"staff:{staff}")
     name = re.sub(r"\((?:ft|pt)\)", " ", (lecturer.get("name") or "").lower()).strip()
     name = re.sub(r"[^a-z]", "", _TITLES.sub("", name))
-    if name:
+    # A name of a few letters ("Dr. STF/1") says nothing about who it is.
+    if len(name) >= 4:
         keys.append(f"name:{name}")
     return keys
+
+
+def _title_words(title: str) -> set[str]:
+    words = (w.removesuffix("s") for w in re.split(r"[^a-z]+", title.lower()))
+    return {w for w in words if len(w) > 2 and w not in ("and", "the")}
+
+
+def same_title(a: str, b: str) -> bool:
+    """Close enough to be one unit: 'System analysis and design' is 'Systems Analysis and Design'."""
+    x, y = _title_words(a), _title_words(b)
+    if not x or not y:
+        return True
+    return len(x & y) / min(len(x), len(y)) >= 0.6
 
 
 def merge_common_groups(published: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -244,14 +258,15 @@ def merge_common_groups(published: list[dict[str, Any]]) -> list[dict[str, Any]]
             i = parent[i]
         return i
 
-    seen: dict[tuple[str, str], int] = {}
+    # One code can stand for two units ("DIIT 0275" for two titles): only the same unit merges.
+    seen: dict[tuple[str, str], list[int]] = {}
     for i, (_code, u, g) in enumerate(entries):
         for key in _lecturer_keys(g):
             k = (compact(u["code"]), key)
-            if k in seen:
-                parent[find(i)] = find(seen[k])
-            else:
-                seen[k] = i
+            for j in seen.get(k, []):
+                if same_title(entries[j][1].get("title") or "", u.get("title") or ""):
+                    parent[find(i)] = find(j)
+            seen.setdefault(k, []).append(i)
     sets: dict[int, list[int]] = {}
     for i in range(len(entries)):
         sets.setdefault(find(i), []).append(i)
