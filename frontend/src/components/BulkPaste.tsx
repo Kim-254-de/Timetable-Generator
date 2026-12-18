@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { btn } from '@/components/ui'
 import { Download, FileUp } from 'lucide-react'
 import { api, errorMessage } from '@/lib/api'
-import { IMPORT_ACCEPT, ImportError, columnFor, documentText, headerKey, importKind, namedColumns, readDocumentTables, type ImportColumn } from '@/lib/documentTables'
+import { IMPORT_ACCEPT, ImportError, classesText, columnFor, documentClasses, documentText, takesClasses, headerKey, importKind, namedColumns, readDocumentTables, type ImportColumn } from '@/lib/documentTables'
 import type { BulkResult } from '@/lib/types'
 import { Dialog } from './Dialog'
 
@@ -181,9 +181,21 @@ export function BulkPaste({
         showSheet(data.sheets, bestSheet(data.sheets, columns))
         return
       }
-      const found = documentText(await readDocumentTables(file, how.kind, columns), columns)
+      const tables = await readDocumentTables(file, how.kind, columns)
+      const found = documentText(tables, columns)
+      const classes = !found.rows && takesClasses(columns) ? documentClasses(tables) : []
+      if (classes.length) {
+        const unknown = classes.filter((c) => c.students == null).length
+        setText(classesText(classes, columns))
+        setNote(`Read ${classes.length} class${classes.length === 1 ? '' : 'es'} from the document's headings.`
+          + (unknown ? ` ${unknown} ${unknown === 1 ? 'gives' : 'give'} no number of students: add it below.` : '')
+          + ' Programme is the name as written in the document: change it to the programme code, such as BSC.COMP SCI, then save.')
+        return
+      }
       if (!found.rows) {
-        setFailure('No table in this document has our column headings. Rename the heading cells to match the table above, then import it again.')
+        setFailure(takesClasses(columns)
+          ? 'This document has no table with our column headings, and no class headings such as "YEAR 1 SEMESTER 2 (80 Students)". Rename the heading cells to match the table above, then import it again.'
+          : 'No table in this document has our column headings. Rename the heading cells to match the table above, then import it again.')
         return
       }
       setText(found.text)

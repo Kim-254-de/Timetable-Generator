@@ -65,3 +65,21 @@ describe('importing a document', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/old Word file \(\.doc\)/)
   })
 })
+
+describe('importing classes', () => {
+  const classColumns: BulkColumn[] = [
+    { key: 'programme', label: 'Programme', example: 'BSC.COMP SCI', required: true },
+    { key: 'year', label: 'Year', example: '1', required: true },
+    { key: 'semester', label: 'Semester', example: '1', required: true },
+    { key: 'students', label: 'Students', example: '120' },
+  ]
+
+  it('reads one class per heading, with its number of students', async () => {
+    render(<BulkPaste title="Paste class rows" columns={classColumns} templateName="class-rows.csv" submit={vi.fn()} onClose={vi.fn()} />)
+    const document = allocation.replace('<w:body>', '<w:body><w:p><w:r><w:t>BACHELOR OF SCIENCE IN COMPUTER SCIENCE</w:t></w:r></w:p>')
+      .replace('<w:t>Course code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Course Title', '<w:t>Course code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Course Title')
+    pick(await zipFile({ 'word/document.xml': document }))
+    expect(await screen.findByText(/Read 1 class from the document's headings\. Programme is the name as written/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Pasted rows')).toHaveValue('Programme\tYear\tSemester\tStudents\nBACHELOR OF SCIENCE IN COMPUTER SCIENCE\t1\t2\t80')
+  })
+})

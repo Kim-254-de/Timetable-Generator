@@ -1,4 +1,4 @@
-import { columnFor, documentText, importKind, pdfTables, readDocumentTables, type PdfItem } from './documentTables'
+import { classesText, columnFor, documentClasses, documentText, importKind, pdfTables, readDocumentTables, takesClasses, type PdfItem } from './documentTables'
 import { zipFile } from '@/test/zipFile'
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -33,8 +33,10 @@ describe('reading a Word document', () => {
     for (const deflate of [true, false]) {
       const file = await zipFile({ 'word/document.xml': allocation, '[Content_Types].xml': '<Types/>' }, deflate)
       const tables = await readDocumentTables(file, 'docx', columns)
-      expect(tables).toHaveLength(2)
-      expect(tables[0]?.[0]).toEqual(['YEAR 1 SEMESTER 2 – (80 Students)', '', '', ''])
+      // The title paragraph, then the two tables.
+      expect(tables).toHaveLength(3)
+      expect(tables[0]).toEqual([['COURSE ALLOCATION']])
+      expect(tables[1]?.[0]).toEqual(['YEAR 1 SEMESTER 2 – (80 Students)', '', '', ''])
       const found = documentText(tables, columns)
       expect(found).toEqual({
         text: 'Unit code\tUnit title\tLecturer\nCOSC 102\tDiscrete Structures\tMuriithi Njoroge (FT)\nCOSC 201\tData Structures & Algorithms\tPurity Karega (FT)',
@@ -139,5 +141,51 @@ describe('reading a PDF', () => {
 
   it('finds nothing when no line names our columns', () => {
     expect(documentText(pdfTables([at(120, 700, 'Name'), at(300, 700, 'Phone')], columns), columns).rows).toBe(0)
+  })
+})
+
+describe('classes from the headings', () => {
+  const heading = (text: string) => [[text]]
+  const unitRow = [['Course code', 'Course Title'], ['COSC 102', 'Discrete Structures']]
+
+  it('reads the programme, year, semester and number of students', () => {
+    const classes = documentClasses([
+      heading('BACHELOR OF SCIENCE IN COMPUTER SCIENCE'),
+      [['YEAR 1 SEMESTER 2- (80 Students) - Samuel 0794238715/ Grace 0715531494', ''], ...unitRow],
+      [['YEAR 3 SEMESTER 1 –Kyalo 0795327617 Students'], ['Group A: Becky 0794261302 (164-STUDENTS)']],
+      heading('1.DEPARTMENT OF BASIC SCIENCE'),
+      [['BACHELOR OF SCIENCE IN ACTUARIAL SCIENCE YEAR 1 SEMESTER 2 GSS SEP 2026 INTAKE (20 STUDENTS) class rep 0786017970']],
+      [['MASTER OF ARTS IN (ENGLISH LANGUAGES AND LINGUISTICS) Y1S2 8 students']],
+      [['BACHELOR OF EDUCATION(ARTS): Y1S2 N=2000 INTAKE: SEP 2025 C:']],
+      [['CERTIFICATE IN ANIMAL HEALTH AND PRODUCTION Y2S2 MAY 2023 INTAKE – (3 STUDENTS) ALFRED 0743926984']],
+      // the same class again, further down
+      [['BACHELOR OF SCIENCE IN COMPUTER SCIENCE YEAR 1 SEMESTER 2 (79 students)']],
+    ])
+    expect(classes).toEqual([
+      { programme: 'BACHELOR OF SCIENCE IN COMPUTER SCIENCE', year: 1, semester: 2, students: 80 },
+      // a phone number is never the number of students
+      { programme: 'BACHELOR OF SCIENCE IN COMPUTER SCIENCE', year: 3, semester: 1, students: null },
+      { programme: 'BACHELOR OF SCIENCE IN ACTUARIAL SCIENCE', year: 1, semester: 2, students: 20 },
+      { programme: 'MASTER OF ARTS IN (ENGLISH LANGUAGES AND LINGUISTICS)', year: 1, semester: 2, students: 8 },
+      { programme: 'BACHELOR OF EDUCATION(ARTS)', year: 1, semester: 2, students: 2000 },
+      { programme: 'CERTIFICATE IN ANIMAL HEALTH AND PRODUCTION', year: 2, semester: 2, students: 3 },
+    ])
+  })
+
+  it('finds the number on the next line when a heading wraps', () => {
+    expect(documentClasses([[['BACHELOR OF COMMERCE Y1S2 (75'], ['STUDENTS) class rep 0700000000']]])).toEqual([
+      { programme: 'BACHELOR OF COMMERCE', year: 1, semester: 2, students: 75 },
+    ])
+  })
+
+  it('writes them under the dialog\'s columns', () => {
+    const columns = [
+      { key: 'programme', label: 'Programme' }, { key: 'year', label: 'Year' }, { key: 'semester', label: 'Semester' },
+      { key: 'sub_class', label: 'Sub class' }, { key: 'students', label: 'Students' },
+    ]
+    expect(takesClasses(columns)).toBe(true)
+    expect(takesClasses([{ key: 'unit_code', label: 'Unit code' }])).toBe(false)
+    expect(classesText([{ programme: 'BACHELOR OF COMMERCE', year: 1, semester: 2, students: null }], columns))
+      .toBe('Programme\tYear\tSemester\tStudents\nBACHELOR OF COMMERCE\t1\t2\t')
   })
 })

@@ -111,6 +111,12 @@ const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
 const childrenNamed = (el: Element, ns: string, name: string) =>
   Array.from(el.children).filter((c) => c.namespaceURI === ns && c.localName === name)
 
+/** The text of a Word paragraph. */
+const wordText = (p: Element) =>
+  Array.from(p.getElementsByTagNameNS(W, '*'))
+    .map((r) => (r.localName === 't' ? r.textContent ?? '' : r.localName === 'tab' || r.localName === 'br' ? ' ' : ''))
+    .join('')
+
 /** Cells of a Word row, including those inside content controls; a merged cell keeps its columns. */
 function wordCells(row: Element): string[] {
   const cells: string[] = []
@@ -119,11 +125,7 @@ function wordCells(row: Element): string[] {
       if (child.namespaceURI !== W) continue
       if (child.localName === 'sdt' || child.localName === 'sdtContent') visit(child)
       if (child.localName !== 'tc') continue
-      const paragraphs = Array.from(child.getElementsByTagNameNS(W, 'p')).map((p) =>
-        Array.from(p.getElementsByTagNameNS(W, '*'))
-          .map((r) => (r.localName === 't' ? r.textContent ?? '' : r.localName === 'tab' || r.localName === 'br' ? ' ' : ''))
-          .join(''))
-      cells.push(clean(paragraphs.join(' ')))
+      cells.push(clean(Array.from(child.getElementsByTagNameNS(W, 'p')).map(wordText).join(' ')))
       const span = Number(child.getElementsByTagNameNS(W, 'gridSpan')[0]?.getAttributeNS(W, 'val') ?? 1)
       for (let i = 1; i < Math.min(span, 60); i++) cells.push('')
     }
@@ -145,8 +147,10 @@ function odtCells(row: Element): string[] {
 }
 
 /**
- * Every table in the document, in order, as rows of text cells. A PDF's columns are found
- * from its heading rows, so it needs the columns we look for.
+ * Every table in the document, in order, as rows of text cells. Each paragraph between the
+ * tables comes as a table of one cell, so headings such as the programme above a table are
+ * kept in their place. A PDF's columns are found from its heading rows, so it needs the
+ * columns we look for.
  */
 export async function readDocumentTables(file: Blob, kind: 'docx' | 'odt' | 'pdf', columns: ImportColumn[]): Promise<string[][][]> {
   if (file.size > MAX_DOCUMENT_BYTES) throw new ImportError('This document is larger than 10 MB. Remove pictures from it, or keep only the tables you need.')
@@ -158,17 +162,106 @@ export async function readDocumentTables(file: Blob, kind: 'docx' | 'odt' | 'pdf
   const xml = new TextDecoder().decode(await unzipEntry(bytes, kind === 'docx' ? 'word/document.xml' : 'content.xml'))
   const doc = new DOMParser().parseFromString(xml, 'application/xml')
   if (doc.getElementsByTagName('parsererror').length) throw new ImportError(NOT_READABLE)
+  const inside = (el: Element, ns: string, name: string) => {
+    for (let up = el.parentElement; up; up = up.parentElement) if (up.namespaceURI === ns && up.localName === name) return up
+    return null
+  }
+  const blocks: string[][][] = []
+  const paragraph = (text: string) => { const t = clean(text); if (t) blocks.push([[t]]) }
   if (kind === 'docx') {
-    return Array.from(doc.getElementsByTagNameNS(W, 'tbl')).map((t) => childrenNamed(t, W, 'tr').map(wordCells))
+    for (const el of Array.from(doc.getElementsByTagNameNS(W, '*'))) {
+      if (el.localName === 'tbl') blocks.push(childrenNamed(el, W, 'tr').map(wordCells))
+      else if (el.localName === 'p' && !inside(el, W, 'tbl')) paragraph(wordText(el))
+    }
+    return blocks
   }
   // Rows can sit in header-row groups; a table inside a cell is its own table, so its rows are skipped here.
-  const ownTable = (row: Element) => {
-    let el = row.parentElement
-    while (el && !(el.namespaceURI === TABLE && el.localName === 'table')) el = el.parentElement
-    return el
+  for (const el of Array.from(doc.getElementsByTagNameNS('*', '*'))) {
+    if (el.namespaceURI === TABLE && el.localName === 'table') {
+      blocks.push(Array.from(el.getElementsByTagNameNS(TABLE, 'table-row')).filter((r) => inside(r, TABLE, 'table') === el).map(odtCells))
+    } else if (el.namespaceURI === TEXT && (el.localName === 'p' || el.localName === 'h') && !inside(el, TABLE, 'table') && !inside(el, TEXT, 'p')) {
+      paragraph(el.textContent ?? '')
+    }
   }
-  return Array.from(doc.getElementsByTagNameNS(TABLE, 'table')).map((t) =>
-    Array.from(t.getElementsByTagNameNS(TABLE, 'table-row')).filter((r) => ownTable(r) === t).map(odtCells))
+  return blocks
+}
+
+/** A class as a heading in the document gives it: "BACHELOR OF … YEAR 1 SEMESTER 2 (80 Students)". */
+export interface DocumentClass {
+  programme: string
+  year: number
+  semester: number
+  students: number | null
+}
+
+const YEAR_SEMESTER = /\bY(?:EAR)?\s*(\d)\s*[,.]?\s*S(?:EM(?:ESTER)?)?\s*(\d)\b/i
+const PROGRAMME = /^(?:\d+\s*\.\s*)?(?:BACHELORS?|DIPLOMA|CERTIFICATE|MASTERS?|DOCTOR(?:ATE)?|PHD|B\.?\s?A\b|B\.?\s?SC\b|B\.?\s?ED\b|M\.?\s?SC\b|M\.?\s?A\b)/i
+// A count on its own ("(80 Students)", "17- STUDENTS", "N=2000"), never the end of a phone number.
+const STUDENTS = /(?<!\d)(\d{1,4})\s*[-–]?\s*STUDENTS?\b|\bN\s*=\s*(\d{1,5})\b/i
+// Where a heading's notes start: the intake date, "INTAKE", the class rep, or a phone number.
+const NOTES = /\s*(?:\b(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUNE?|JULY?|AUG(?:UST)?|SEPT?(?:EMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?\s*\d{4}\b|\bINTAKE\b|\bCLASS\s+REP\b|\d{7,}).*$/i
+
+/** A programme's name as written, without its numbering, notes, counts in brackets or trailing dashes. */
+function programmeName(text: string): string {
+  return clean(text
+    .replace(/^\d+\s*\.\s*/, '')
+    .replace(NOTES, '')
+    .replace(/\([^)]*(?:\d|student|intake)[^)]*\)?/gi, ' ')
+    .replace(/[\s:,;(–—-]+$/, ''))
+}
+
+/**
+ * The classes the document's headings name, in order: a heading with a year and semester
+ * ("YEAR 1 SEMESTER 2", "Y1S2") is a class, of the programme named in the same heading or in
+ * the last programme heading above it ("BACHELOR OF SCIENCE IN …"), with the number of students
+ * it gives ("(80 Students)", "N=2000"). Group lines and unit rows are not headings. A class named
+ * twice is kept once.
+ */
+export function documentClasses(tables: string[][][]): DocumentClass[] {
+  const classes: DocumentClass[] = []
+  let programme = ''
+  const rows = tables.flat()
+  const single = (cells: string[] | undefined) => {
+    const filled = (cells ?? []).filter(Boolean)
+    return filled.length === 1 ? filled[0] ?? '' : null
+  }
+  rows.forEach((cells, i) => {
+    const text = single(cells)
+    if (text === null) return
+    const term = YEAR_SEMESTER.exec(text)
+    if (PROGRAMME.test(text)) programme = programmeName(term ? text.slice(0, term.index) : text)
+    if (!term || !programme) return
+    // A heading that wraps onto the next line ("… (20" / "STUDENTS)") gives its count there;
+    // a group line ("Group A: … (164 STUDENTS)") is not part of it.
+    const next = single(rows[i + 1])
+    const wraps = next && !YEAR_SEMESTER.test(next) && !PROGRAMME.test(next) && !/^\W*(?:GROUP|COMMON)\b/i.test(next)
+    const more = wraps ? ` ${next}` : ''
+    const count = STUDENTS.exec(text + more)
+    const found: DocumentClass = {
+      programme,
+      year: Number(term[1]),
+      semester: Number(term[2]),
+      students: count ? Number(count[1] ?? count[2]) : null,
+    }
+    if (!classes.some((c) => c.programme === found.programme && c.year === found.year && c.semester === found.semester)) classes.push(found)
+  })
+  return classes
+}
+
+/** Whether a dialog takes classes (programme, year and semester) rather than table rows. */
+export const takesClasses = (columns: ImportColumn[]) =>
+  ['programme', 'year', 'semester'].every((key) => columns.some((c) => c.key === key))
+
+/** The classes as tab-separated text under our column labels, for the class dialogs. */
+export function classesText(classes: DocumentClass[], columns: ImportColumn[]): string {
+  const value: Record<string, (c: DocumentClass) => string> = {
+    programme: (c) => c.programme,
+    year: (c) => String(c.year),
+    semester: (c) => String(c.semester),
+    students: (c) => (c.students == null ? '' : String(c.students)),
+  }
+  const shown = columns.filter((c) => value[c.key])
+  return [shown.map((c) => c.label), ...classes.map((k) => shown.map((c) => value[c.key]?.(k) ?? ''))].map((r) => r.join('\t')).join('\n')
 }
 
 /** A piece of text on a PDF page: where it starts, how wide and how big it is. y grows up the page. */
