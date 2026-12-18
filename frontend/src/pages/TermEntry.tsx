@@ -30,8 +30,8 @@ export const CLASS_ROW_COLUMNS: BulkColumn[] = [
 ]
 
 export const UNIT_COLUMNS: BulkColumn[] = [
-  { key: 'unit_code', label: 'Unit code', example: 'COSC 103', required: true },
-  { key: 'unit_title', label: 'Unit title', example: 'Introduction to ICT Skills', required: true },
+  { key: 'unit_code', label: 'Unit code', example: 'COSC 103', required: true, aliases: ['Code', 'Course code'] },
+  { key: 'unit_title', label: 'Unit title', example: 'Introduction to ICT Skills', required: true, aliases: ['Title', 'Course title', 'Unit name'] },
   { key: 'department', label: 'Department', example: 'Computer Science', required: true, hint: 'The name or code of the department that owns the unit, from Departments (Smart Attendance adds new ones).' },
   { key: 'hours_per_week', label: 'Hours per week', example: '3', hint: "Blank = the term's class length" },
   { key: 'class_length', label: 'Class length', example: '3', hint: 'Hours per meeting' },

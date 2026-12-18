@@ -1,4 +1,4 @@
-import { bestSheet, headerRow, parseTable, sheetText, templateCsv } from './BulkPaste'
+import { bestSheet, headerRow, missingColumns, parseTable, sheetText, templateCsv } from './BulkPaste'
 
 describe('parseTable', () => {
   it('reads cells pasted from Excel (tabs) by their header names', () => {
@@ -49,5 +49,22 @@ describe('a prepared Excel sheet', () => {
 
   it('opens the sheet that has our headings', () => {
     expect(bestSheet([{ name: 'Notes', rows: [['Read me first']] }, prepared], columns)).toBe(1)
+  })
+})
+
+describe('headings in people\'s own documents', () => {
+  const columns = [
+    { key: 'unit_code', label: 'Unit code', example: 'COSC 103', required: true, aliases: ['Course code'] },
+    { key: 'department', label: 'Department', example: 'Computer Science', required: true },
+  ]
+
+  it('reads "Course code" as the unit code', () => {
+    expect(parseTable('Course code\tDepartment\nCOSC 102\tDCOMP', columns)).toEqual([{ unit_code: 'COSC 102', department: 'DCOMP' }])
+  })
+
+  it('names the required columns no row fills', () => {
+    const rows = parseTable('Course code\tLecturer\nCOSC 102\tA', columns)
+    expect(missingColumns(rows, columns).map((c) => c.label)).toEqual(['Department'])
+    expect(missingColumns([], columns)).toEqual([])
   })
 })
