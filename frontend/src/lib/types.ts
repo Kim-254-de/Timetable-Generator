@@ -1,4 +1,6 @@
-export type Day = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI'
+export type Day = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT'
+/** The two copies of the teaching timetable: regular classes (Monday-Friday) and evening classes (weekday evenings and Saturday). */
+export type Copy = 'regular' | 'evening'
 export type RoomType = 'lecture_hall' | 'lab' | 'seminar'
 export type View = 'row' | 'room' | 'department'
 
@@ -30,6 +32,14 @@ export interface Term {
   prepared_by: string
   prepared_by_title: string
   default_session_length: number
+  /** Teaching hours (clock hours, end exclusive), set by the Director: regular classes Monday-Friday. */
+  day_start: number
+  day_end: number
+  /** Evening classes (postgraduate, or marked evening by their department): weekday evenings and Saturday. */
+  evening_start: number
+  evening_end: number
+  saturday_start: number
+  saturday_end: number
 }
 
 export type TermInput = Partial<Omit<Term, 'id' | 'smarttt_term_id'>> & { copy_from_term_id?: string }
@@ -152,6 +162,8 @@ export interface ClassRow {
   sub_class: string
   student_count: number | null
   unavailable: number[]
+  /** How its department runs it (Smart Attendance): evening and weekend classes are in the evening copy. */
+  mode: string
   /** Entered by its department in Smart Attendance, and edited only there (but its unavailable hours). */
   from_allocator: boolean
 }
@@ -280,6 +292,8 @@ export interface Cell {
   length: number
   pinned: boolean
   students: number | null
+  /** The copy it is in: an older approved version has none (regular). */
+  schedule?: Copy
 }
 
 export interface Entity {
@@ -293,6 +307,10 @@ export interface Entity {
 export interface Grid {
   draft: DraftSummary
   view: View
+  /** The copy shown, or null for every class on the whole week. */
+  copy: Copy | null
+  /** Classes in each copy. */
+  copies: Record<Copy, number>
   days: Day[]
   first_hour: number
   hours: number

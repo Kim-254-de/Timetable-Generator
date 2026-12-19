@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import clsx from 'clsx'
 import { AlertTriangle, ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, Layers, Play, Send } from 'lucide-react'
 import { errorBody, errorMessage } from '@/lib/api'
-import { DAYS, FIRST_HOUR, HOURS, SCORE_LABELS, dateTime, termText } from '@/lib/format'
+import { DAYS, FIRST_HOUR, HOURS, SCORE_LABELS, dateTime, hh, termText } from '@/lib/format'
 import { BulkPaste } from '@/components/BulkPaste'
 import { DepartmentSubmissions } from '@/components/DepartmentSubmissions'
 import { DownloadMenu } from '@/components/DownloadMenu'
@@ -142,6 +142,10 @@ function DetailsStep({ term }: { term: TermOverview }) {
           <Detail label="Name on the timetable">{term.name}</Detail>
           <Detail label="Dates">{term.start_date && term.end_date ? dateRange(term.start_date, term.end_date) : ''}</Detail>
           <Detail label="Class length">{`${term.default_session_length} hours`}</Detail>
+          <Detail label="Regular classes">{`Mon-Fri ${hh(term.day_start)}-${hh(term.day_end)}`}</Detail>
+          <Detail label="Postgraduate & evening">
+            {`Mon-Fri ${hh(term.evening_start)}-${hh(term.evening_end)}, Sat ${hh(term.saturday_start)}-${hh(term.saturday_end)}`}
+          </Detail>
           <Detail label="Prepared by">{[term.prepared_by, term.prepared_by_title].filter(Boolean).join(', ')}</Detail>
         </dl>
         <div className="flex flex-wrap gap-2">

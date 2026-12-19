@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { DAYS, FIRST_HOUR, HOURS } from '@/lib/format'
 import { Dialog } from './Dialog'
 
-/** Click hours on the Monday-Friday x 07:00-19:00 grid to block them. */
+/** Click hours on the Monday-Saturday x 07:00-22:00 grid to block them. */
 export function SlotPicker({
   title,
   help,

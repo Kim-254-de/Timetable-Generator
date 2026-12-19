@@ -43,6 +43,7 @@ from app.models import (
 )
 from app.services.grouping import remove_group
 from app.services.master import FIRST_LOCAL_DEPARTMENT_ID, department_dict
+from app.services.problem import EVENING_MODES
 from app.services.setup import audit, compact, row_label
 
 ROOM_TYPES = {"lecture_hall", "lab", "seminar"}
@@ -179,6 +180,8 @@ def upsert_class_rows(
             "student_count": max(int(x["students"]) for x in listed),
             "department_id": owner.id,
             "allocator_ref": c["id"],
+            # Marked evening (or weekend) by any department listing it: its classes go in the evening copy.
+            "mode": next((x["mode"] for x in listed if x.get("mode") in EVENING_MODES), c.get("mode") or "regular"),
         }
         # Another row holding this course's id (a label changed since) gives it up.
         holder = by_ref.get(c["id"])
