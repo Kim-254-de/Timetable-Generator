@@ -64,6 +64,7 @@ from app.services import (
     export,
     grouping,
     integration,
+    lecturers,
     master,
     runs,
     setup,
@@ -749,6 +750,12 @@ def attendance_terms(db: Db) -> dict[str, Any]:
 @router.get("/integrations/attendance/terms/{term_id}/times", dependencies=[AttendanceKey])
 def attendance_times(term_id: str, db: Db) -> dict[str, Any]:
     return ok(integration.teaching_times(db, setup.get_term(db, term_id)))
+
+
+@router.post("/integrations/attendance/terms/{term_id}/lecturers", dependencies=[AttendanceKey])
+def attendance_lecturers(term_id: str, db: Db, teaching: Teaching, smarttt: Smarttt) -> dict[str, Any]:
+    """A department named or changed lecturers: onto the groups, and the published timetable as a new version."""
+    return ok(lecturers.refresh(db, teaching, smarttt, setup.get_term(db, term_id)))
 
 
 @router.get("/integrations/attendance/terms/{term_id}/exam-draft", dependencies=[AttendanceKey])

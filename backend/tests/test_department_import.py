@@ -398,3 +398,79 @@ def test_two_units_under_one_code_are_timetabled_apart(client, teaching, db):
         "DIIT0275-MAIN-1",
         "DIIT0275.DCOMPDESKTOPAPPLI-MAIN-1",
     ]
+
+
+def no_lecturers_yet(teaching: FakeTeaching) -> None:
+    """Computer Science publishes with no lecturer named yet; its department has no lecturer count."""
+    teaching.courses = [course("c-cs1", "DCOMP", "BSC.CS", 120), course("c-cs2", "DCOMP", "BSC.CS", 60, year=2)]
+    teaching.publish(
+        "DCOMP",
+        "Computer Science",
+        [
+            unit("u-103", "COSC 103", ["c-cs1"], [group("g-103", "", [("c-cs1", 120)], None)]),
+            unit("u-201", "COSC 201", ["c-cs2"], [group("g-201", "", [("c-cs2", 60)], None)]),
+        ],
+    )
+
+
+def name_lecturer(teaching: FakeTeaching, unit_id: str, staff: str, name: str) -> None:
+    for d in teaching.published:
+        for u in d["units"]:
+            if u["id"] == unit_id:
+                u["groups"][0]["lecturer"] = {"staff_number": staff, "name": name, "employment_type": "full_time"}
+
+
+def test_the_timetable_is_generated_before_lecturers_are_named(client, teaching):
+    sign_in(client)
+    term_id = new_term(client)
+    no_lecturers_yet(teaching)
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    # A department with no lecturer count is simply not capped; classes need no lecturer to be placed.
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run
+
+
+def test_a_lecturer_named_later_reaches_the_published_timetable_without_moving_anything(client, teaching, smarttt, db):
+    sign_in(client)
+    term_id = new_term(client)
+    # SMARTTT can take the term (it creates it from its dates).
+    ok(client.patch(f"/api/terms/{term_id}", json={"start_date": "2027-01-11", "end_date": "2027-04-23"}))
+    no_lecturers_yet(teaching)
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    ok(client.post(f"/api/drafts/{run['draft_id']}/publish", json={}))
+    first = db.scalar(select(Publication).where(Publication.version == 1))
+    assert first is not None and all(s["lecturer_staff_number"] is None for s in first.payload["sessions"])
+
+    url = f"/api/integrations/attendance/terms/{term_id}/lecturers"
+    assert client.post(url).status_code == 401
+    key = {"X-API-Key": "test-attendance-key"}
+    # Nothing named yet: nothing changes.
+    assert ok(client.post(url, headers=key)) == {"updated": [], "version": None, "smarttt": None, "clashes": []}
+
+    # Computer Science names one lecturer for both classes.
+    name_lecturer(teaching, "u-103", "STF/5", "Dr. Ann Coder (FT)")
+    name_lecturer(teaching, "u-201", "STF/5", "Dr. Ann Coder (FT)")
+    sent_before = len(smarttt.payloads)
+    result = ok(client.post(url, headers=key))
+    assert result["updated"] == ["COSC 103", "COSC 201"] and result["version"] == 2
+    assert result["smarttt"] == {"sent": True, "reason": None}
+    db.expire_all()
+    second = db.scalar(select(Publication).where(Publication.version == 2))
+    assert second is not None and second.draft_id == first.draft_id
+    # Same days, times and rooms; only the lecturers are new.
+    strip = lambda s: {k: v for k, v in s.items() if not k.startswith("lecturer")}  # noqa: E731
+    assert [strip(s) for s in second.payload["sessions"]] == [strip(s) for s in first.payload["sessions"]]
+    assert {s["lecturer_staff_number"] for s in second.payload["sessions"]} == {"STF/5"}
+    assert {c["lecturer"] for c in second.record} == {"Dr. Ann Coder (FT)"}
+    # SMARTTT got the new version, made from the one it has.
+    assert len(smarttt.payloads) == sent_before + 1
+    assert smarttt.payloads[-1]["version"] == 2 and smarttt.payloads[-1]["based_on_version"] == 1
+    # The solver kept COSC 103 and COSC 201 apart only for their class rows, not for a lecturer it didn't know:
+    # if they now meet at once, the Director is told.
+    times = [(s["day_of_week"], s["start_time"], s["end_time"]) for s in second.payload["sessions"]]
+    overlap = any(a[0] == b[0] and a[1] < b[2] and b[1] < a[2] for i, a in enumerate(times) for b in times[i + 1 :])
+    assert bool(result["clashes"]) == overlap
+
+    # Asked again with nothing new: no new version.
+    assert ok(client.post(url, headers=key))["version"] is None

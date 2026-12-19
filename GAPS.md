@@ -134,3 +134,10 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
   - two units with one code in a term (two departments' COSC 103, or a code a department uses for two units with different titles) never share a session key: the first, by department code then title, keeps `COSC103-…`; another is tagged `COSC103.DBUS-…` (with a short title when its department has two). Units with different titles never merge.
 - **Why it matters:** the Departments tab's import summary lists the common units (done in `DepartmentSubmissions.tsx`).
 - **Done when:** nothing further.
+
+### F-2 · Medium · Generate before lecturers are named; lecturers named later update the published timetable
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** a department with no lecturer count no longer stops a run ("Department 100000 has no lecturer count in the snapshot."): it is simply not capped (H9 skipped). New `POST /api/integrations/attendance/terms/{id}/lecturers` (X-API-Key = ATTENDANCE_API_KEY), called by Smart Attendance when a department publishes or names a lecturer -> `{ "updated": ["COSC 103 GR A", …], "version": 5 | null, "smarttt": { "sent", "reason" } | null, "clashes": [{ "lecturer", "day_of_week", "classes": [...] }] }`: groups take the departments' lecturers; when the published version has a class whose lecturer changed, a new version is recorded and sent to SMARTTT with the same days, times and rooms (published_by "Smart Attendance (lecturers named by departments)"). Clashes are reported, not fixed (re-solve to fix).
+- **Why it matters:** the Publications list will show versions published by Smart Attendance; a future Term page note could show `clashes`.
+- **Done when:** nothing further.
+

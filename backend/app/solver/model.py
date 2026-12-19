@@ -127,7 +127,10 @@ class Problem:
     department_capacity: dict[int, int]
     weights: Weights = field(default_factory=Weights)
     # H9 is skipped for departments not listed; True makes a missing one an error instead.
-    require_department_capacity: bool = True
+    # True only for a snapshot that must give every department its lecturer count. Departments
+    # imported from Smart Attendance have none: they are not capped (H9 skipped), so the
+    # timetable can be generated before every class has its lecturer.
+    require_department_capacity: bool = False
 
     def rooms_by_id(self) -> dict[str, Room]:
         return {r.id: r for r in self.rooms}
