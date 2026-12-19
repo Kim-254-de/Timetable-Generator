@@ -43,8 +43,8 @@ export const UNIT_COLUMNS: BulkColumn[] = [
 /** The Director's teaching hours: [start, end) clock hours of each part of the week. */
 const HOUR_PARTS: [string, 'day' | 'evening' | 'saturday', string][] = [
   ['Regular classes, Monday-Friday', 'day', 'Undergraduate and other regular classes'],
-  ['Evening classes, Monday-Friday', 'evening', 'Postgraduate (unit 500 and up) and classes a department marked evening'],
-  ['Evening classes, Saturday', 'saturday', 'The same classes on Saturday'],
+  ['Evening classes, Monday-Friday', 'evening', 'Postgraduate classes (unit 500 and up), and classes a department marked evening'],
+  ['Saturday classes', 'saturday', 'Postgraduate classes, and classes a department marked weekend'],
 ]
 const CLOCK = Array.from({ length: 16 }, (_, i) => 7 + i) // 07:00-22:00
 

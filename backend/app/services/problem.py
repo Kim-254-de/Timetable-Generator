@@ -18,6 +18,8 @@ from app.solver.model import (
     DAYS,
     EVENING,
     REGULAR,
+    SATURDAYS,
+    WEEKNIGHTS,
     Hours,
     Placement,
     Problem,
@@ -97,8 +99,11 @@ def lab_groups(
     return chosen
 
 
-# Class modes (a department's, in Attendance) whose classes are in the evening copy.
-EVENING_MODES = frozenset({"evening", "weekend"})
+# Class modes (a department's, in Attendance) whose classes are in the evening copy, and the part
+# of it each keeps to: an evening class weekday evenings, a weekend class Saturday.
+MODE_PARTS = {"evening": WEEKNIGHTS, "weekend": SATURDAYS}
+EVENING_MODES = frozenset(MODE_PARTS)
+BOTH_PARTS = frozenset({WEEKNIGHTS, SATURDAYS})
 
 
 def is_postgraduate_unit(unit_code: str) -> bool:
@@ -127,26 +132,39 @@ def term_hours(term: Term) -> Hours:
     )
 
 
-def evening_rows(offerings: list[UnitOffering], rows: dict[uuid.UUID, ClassRow]) -> set[uuid.UUID]:
+def evening_rows(offerings: list[UnitOffering], rows: dict[uuid.UUID, ClassRow]) -> dict[uuid.UUID, frozenset[str]]:
     """
-    Class rows taught in the evening copy: those their department marked evening (or weekend), and
-    postgraduate ones, i.e. rows taking a postgraduate unit.
+    Class rows taught in the evening copy, with the parts of it each may use: a row its department
+    marked evening only weekday evenings, one marked weekend only Saturday (user's rule,
+    2026-12-19: the department's mark holds); an unmarked postgraduate row (one taking a
+    postgraduate unit) both.
     """
-    out = {r.id for r in rows.values() if (r.mode or "regular") in EVENING_MODES}
+    out: dict[uuid.UUID, frozenset[str]] = {}
     for o in offerings:
         if is_postgraduate_unit(o.unit_code):
-            out.update(m.class_row_id for g in o.groups for m in g.members)
+            for g in o.groups:
+                for m in g.members:
+                    out[m.class_row_id] = BOTH_PARTS
+    for r in rows.values():
+        mode = r.mode or "regular"
+        if mode in EVENING_MODES:
+            out[r.id] = frozenset({MODE_PARTS[mode]})
     return out
 
 
-def schedule_of(offering: UnitOffering, group: Group, evening: set[uuid.UUID]) -> str:
+def schedule_of(offering: UnitOffering, group: Group, evening: dict[uuid.UUID, frozenset[str]]) -> tuple[str, str]:
     """
-    EVENING for a postgraduate unit, and for a class with any evening row in it: a unit shared by
-    undergraduate and postgraduate classes is taught in the evening (user's rule, 2026-12-19).
+    (EVENING, part) for a postgraduate unit and for a class with any evening row in it: a unit
+    shared by undergraduate and postgraduate classes is taught in the evening (user's rule,
+    2026-12-19). The part is what all its evening rows may use: weekday evenings only when they
+    are all marked evening, Saturday only when they are all marked weekend; else both.
+    Everything else is (REGULAR, "").
     """
-    if is_postgraduate_unit(offering.unit_code) or any(m.class_row_id in evening for m in group.members):
-        return EVENING
-    return REGULAR
+    parts = [evening[m.class_row_id] for m in group.members if m.class_row_id in evening]
+    if not parts and not is_postgraduate_unit(offering.unit_code):
+        return REGULAR, ""
+    common = frozenset.intersection(*parts) if parts else BOTH_PARTS
+    return EVENING, (next(iter(common)) if len(common) == 1 else "")
 
 
 def session_key(unit_code: str, group_label: str, index: int, tag: str = "") -> str:
@@ -299,6 +317,7 @@ def build_problem(
                     if key in base_sessions and base_sessions[key].pinned:
                         b = base_sessions[key]
                         pinned = Placement(start=b.start_slot, room_id=b.smarttt_room_id)
+                schedule, part = schedule_of(offering, group, evening)
                 label = f"{offering.unit_code}{' ' + group.label if group.label else ''} #{index + 1}"
                 sessions.append(
                     SolverSession(
@@ -318,7 +337,8 @@ def build_problem(
                         previous=previous,
                         lecturer_id=lecturer,
                         lecturer_name=group.lecturer_name,
-                        schedule=schedule_of(offering, group, evening),
+                        schedule=schedule,
+                        part=part,
                     )
                 )
                 groups[key] = group

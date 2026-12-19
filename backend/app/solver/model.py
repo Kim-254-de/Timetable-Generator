@@ -31,6 +31,11 @@ SLOTS = len(DAYS) * HOURS_PER_DAY
 REGULAR = "regular"
 EVENING = "evening"
 SCHEDULES = (REGULAR, EVENING)
+# Within the evening copy, the part of it a class may use: both (""), or only what its department
+# marked (user's rule, 2026-12-19): a class marked evening on weekday evenings, one marked weekend
+# on Saturday. Postgraduate classes with no mark use both.
+WEEKNIGHTS = "weeknights"
+SATURDAYS = "saturdays"
 
 
 def slot(day: int, hour: int) -> int:
@@ -65,15 +70,17 @@ class Hours:
     evening: tuple[int, int] = (17, 21)  # evening classes, Monday-Friday
     saturday: tuple[int, int] = (8, 17)  # evening classes, Saturday
 
-    def window(self, schedule: str) -> frozenset[int]:
-        """The slots a class of this schedule may use."""
+    def window(self, schedule: str, part: str = "") -> frozenset[int]:
+        """The slots a class of this schedule (and, for an evening class, part of the week) may use."""
 
         def hours(days: range, span: tuple[int, int]) -> set[int]:
             lo, hi = max(span[0], FIRST_HOUR), min(span[1], LAST_HOUR)
             return {slot(d, h) for d in days for h in range(lo, hi)}
 
         if schedule == EVENING:
-            return frozenset(hours(range(WEEKDAYS), self.evening) | hours(range(SATURDAY, SATURDAY + 1), self.saturday))
+            nights = hours(range(WEEKDAYS), self.evening) if part != SATURDAYS else set()
+            saturday = hours(range(SATURDAY, SATURDAY + 1), self.saturday) if part != WEEKNIGHTS else set()
+            return frozenset(nights | saturday)
         return frozenset(hours(range(WEEKDAYS), self.day))
 
     def days(self, schedule: str) -> tuple[str, ...]:
@@ -132,6 +139,9 @@ class Session:
     lecturer_name: str = ""  # for messages
     # REGULAR or EVENING: the copy of the timetable it is in, and so the hours it may use (H7).
     schedule: str = REGULAR
+    # For an evening class: WEEKNIGHTS or SATURDAYS when its department marked it evening or
+    # weekend; "" for both (postgraduate classes with no mark).
+    part: str = ""
 
 
 @dataclass(frozen=True)
@@ -179,8 +189,12 @@ class Problem:
     # H7: the hours each schedule may use (the Director's, per term).
     hours: Hours = field(default_factory=Hours)
 
-    def window(self, schedule: str) -> frozenset[int]:
-        return self.hours.window(schedule)
+    def window(self, schedule: str, part: str = "") -> frozenset[int]:
+        return self.hours.window(schedule, part)
+
+    def window_of(self, s: Session) -> frozenset[int]:
+        """The hours this session may use (H7)."""
+        return self.hours.window(s.schedule, s.part)
 
     def rooms_by_id(self) -> dict[str, Room]:
         return {r.id: r for r in self.rooms}
