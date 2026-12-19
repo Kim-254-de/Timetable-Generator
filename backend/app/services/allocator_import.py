@@ -317,6 +317,87 @@ def merge_common_groups(published: list[dict[str, Any]]) -> list[dict[str, Any]]
     return sorted(merged, key=lambda m: (m["unit"], m["kept_in"]))
 
 
+# How a subject is spelled in combination programme codes (BED.GEOG/HIST), and the unit-code letters
+# that name one (MATH 242 is a Mathematics unit, BOTA 322 a Biology one).
+_SUBJECT = {
+    "GEO": "GEOG",
+    "ENGL": "ENG",
+    "LITT": "LIT",
+    "PHY": "PHYS",
+    "PHYC": "PHYS",
+    "AGR": "AGRI",
+    "BIOL": "BIO",
+    "HOSC": "HMSC",
+}
+_UNIT_SUBJECT = {
+    "MATH": "MATH",
+    "STAT": "MATH",
+    "GEOG": "GEOG",
+    "HIST": "HIST",
+    "RELI": "RELI",
+    "KISW": "KISW",
+    "ENGL": "ENG",
+    "LITT": "LIT",
+    "PESP": "PE",
+    "BCOM": "BUST",
+    "BUST": "BUST",
+    "HOSC": "HMSC",
+    "COSC": "COMP",
+    "GERM": "GERM",
+    "FREN": "FREN",
+    "MUSC": "MUSC",
+    "BOTA": "BIO",
+    "ZOOL": "BIO",
+    "BIOL": "BIO",
+    "CHEM": "CHEM",
+    "PHYS": "PHYS",
+    "AGEC": "AGRI",
+    "AGEN": "AGRI",
+    "AGSC": "AGRI",
+    "ANSC": "AGRI",
+    "HORT": "AGRI",
+    "CRPS": "AGRI",
+}
+_COMBINATION = re.compile(r"^\s*BED\s*\.\s*([A-Z]+)\s*/\s*([A-Z]+)\s*$", re.I)
+_BED_GROUP = re.compile(r"BACHELOR\s+OF\s+EDUCATION\s*\(?\s*(ARTS|SCIENCE)|^\s*BED\s*\.?\s*(ARTS|SCI)", re.I)
+
+
+def _combination_subjects(row: ClassRow) -> set[str] | None:
+    m = _COMBINATION.match(row.program_code or "")
+    return {_SUBJECT.get(x.upper(), x.upper()) for x in m.groups()} if m else None
+
+
+def combination_rows(rows: dict[str, ClassRow]) -> dict[uuid.UUID, list[ClassRow]]:
+    """
+    A B.Ed group a department lists by its letter only ("BACHELOR OF EDUCATION (SCIENCE) Y3S2 (C)",
+    as a servicing department does) stands for the subject-combination classes Education lists for
+    that letter (BED.MATH/PHYS Y3S2 (C), BED.MATH/CHEM Y3S2 (C)): the same students. By the
+    letter-only row's id, those rows; rows with no combination class are left out.
+    """
+    combos: dict[tuple[int, int, str], list[ClassRow]] = {}
+    for row in {r.id: r for r in rows.values()}.values():
+        if row.sub_class and _combination_subjects(row) is not None:
+            combos.setdefault((row.study_year, row.study_semester, compact(row.sub_class)), []).append(row)
+    out: dict[uuid.UUID, list[ClassRow]] = {}
+    for row in rows.values():
+        if not row.sub_class or "/" in (row.program_code or "") or not _BED_GROUP.search(row.program_code or ""):
+            continue
+        found = combos.get((row.study_year, row.study_semester, compact(row.sub_class)))
+        if found:
+            out[row.id] = sorted(found, key=lambda r: r.label)
+    return out
+
+
+def _for_unit(found: list[ClassRow], unit_code: str) -> list[ClassRow]:
+    """
+    Of a group's combination classes, those taking the unit's subject. None when the unit names no
+    subject, or none of them takes it: Arts and Science may use the same letter, so the group is
+    then left as its own class rather than given to students who may not be its own.
+    """
+    subject = _UNIT_SUBJECT.get(compact(unit_code)[:4])
+    return [r for r in found if subject in (_combination_subjects(r) or set())] if subject else []
+
+
 def import_departments(db: Session, teaching: TeachingClient, identity: Identity, term: Term) -> dict[str, Any]:
     data = teaching.submissions(str(term.id))
     published = copy.deepcopy(list(data.get("published") or []))
@@ -329,6 +410,7 @@ def import_departments(db: Session, teaching: TeachingClient, identity: Identity
 
     # Class rows, from every course the published units take (any department's).
     rows = upsert_class_rows(db, identity, term, data.get("courses") or [], departments, changes.class_rows)
+    combinations = combination_rows(rows)
     # A common unit (same unit, same lecturer) listed by several departments is one class.
     merged = merge_common_groups(published)
 
@@ -340,7 +422,7 @@ def import_departments(db: Session, teaching: TeachingClient, identity: Identity
         dept = departments[d["code"]]
         kept: set[uuid.UUID] = set()
         for u in d.get("units") or []:
-            offering, what = _import_unit(db, term, dept, u, rows, offering_by_ref, offering_by_code)
+            offering, what = _import_unit(db, term, dept, u, rows, offering_by_ref, offering_by_code, combinations)
             kept.add(offering.id)
             if what:
                 changes.note(d["code"], what, u["code"])
@@ -393,6 +475,7 @@ def _import_unit(
     rows: dict[str, ClassRow],
     by_ref: dict[str, UnitOffering],
     by_code: dict[str, UnitOffering],
+    combinations: dict[uuid.UUID, list[ClassRow]] | None = None,
 ) -> tuple[UnitOffering, str | None]:
     """Creates or updates one offering and its groups; says whether it was 'added', 'changed' or neither."""
     offering = by_ref.get(u["id"]) or by_code.get(compact(u["code"]))
@@ -419,7 +502,15 @@ def _import_unit(
     by_ref[u["id"]] = offering
     by_code.pop(compact(u["code"]), None)
 
-    row_ids = list(dict.fromkeys(rows[c].id for c in u.get("course_ids") or [] if c in rows))
+    combinations = combinations or {}
+
+    def as_rows(course_id: str) -> list[ClassRow]:
+        # A letter-only B.Ed group is its combination classes taking this unit's subject.
+        row = rows[course_id]
+        taking = _for_unit(combinations.get(row.id) or [], u["code"])
+        return taking or [row]
+
+    row_ids = list(dict.fromkeys(r.id for c in u.get("course_ids") or [] if c in rows for r in as_rows(c)))
     if sorted(link.class_row_id for link in offering.class_rows) != sorted(row_ids):
         offering.class_rows = [OfferingClassRow(class_row_id=i) for i in row_ids]
         what = what or "changed"
@@ -445,8 +536,12 @@ def _import_unit(
         by_row: dict[uuid.UUID, int] = {}
         for m in g["members"]:
             if m["course_id"] in rows:
-                row_id = rows[m["course_id"]].id
-                by_row[row_id] = max(by_row.get(row_id, 0), int(m["students"]))
+                targets = as_rows(m["course_id"])
+                n = int(m["students"])
+                # The group's students shared evenly over its combination classes, adding up.
+                for i, row in enumerate(targets):
+                    share = n // len(targets) + (1 if i < n % len(targets) else 0)
+                    by_row[row.id] = max(by_row.get(row.id, 0), share)
         members = sorted(by_row.items())
         if group is None:
             group = Group(**values)

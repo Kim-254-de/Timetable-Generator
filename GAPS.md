@@ -177,3 +177,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **What changed (user's rule):** in the evening copy, a class its department marked **weekend** is taught on Saturday only, one marked **evening** on weekday evenings only; postgraduate classes with no mark use both (as in F-6). A class of rows with both marks may use either. Moving a weekend class to a weekday evening (or the reverse) is refused with H7, naming the hours: "BBM 110 #1 is outside Saturday (08:00-17:00)."
 - **Why it matters:** no API change (copies, grid and downloads are as in F-6). The term form's hints now say which classes each of the evening and Saturday hours are for.
 - **Done when:** nothing further.
+
+### F-8 · Medium · A B.Ed group listed by its letter only joins its subject-combination classes
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/combination-classes)
+- **What changed (Import published departments):** no endpoint or field changes. Attendance now sends a B.Ed group as one course per subject combination (`BED.GEOG/HIST`, sub-class `C`). A department listing the group by its letter only ("BACHELOR OF EDUCATION (SCIENCE) Y3S2 (C)") has its unit given to that letter's combination classes taking the unit's subject (MATH 242 to the combinations with MATH), its students shared evenly, so the same students aren't two classes. A unit naming no subject, or one none of the combinations takes, stays with the letter-only class (Arts and Science may use the same letter).
+- **Frontend:** the class rows list shows the combination classes; a letter-only class row may have no units.
+- **Done when:** nothing further.

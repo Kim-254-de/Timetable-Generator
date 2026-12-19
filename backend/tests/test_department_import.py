@@ -526,3 +526,50 @@ def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, d
     )
     # 75% of 60 hours is 45: fifteen 3-hour classes. The six with practicals, then nine with a known size.
     assert in_lab == [f"COSC{100 + i}" for i in range(15)]
+
+
+def test_a_letter_only_bed_group_is_its_combination_classes(client, teaching):
+    """
+    Education lists B.Ed (Science) Y1S1 group C as its subject combinations (BED.MATH/PHYS and
+    BED.BIO/CHEM, sub-class C); Physical Sciences lists the same group by its letter only. Its MATH
+    unit goes to the combination taking Mathematics, its students with it; a unit of no known
+    subject, or one no combination of the group takes, stays with the letter-only class.
+    """
+    sign_in(client)
+    term_id = new_term(client)
+
+    def sub(c: dict[str, Any], letter: str) -> dict[str, Any]:
+        return {**c, "sub_class": letter, "label": f"{c['label']} ({letter})"}
+
+    teaching.courses = [
+        sub(course("c-mp", "DEDU", "BED.MATH/PHYS", 60), "C"),
+        sub(course("c-bc", "DEDU", "BED.BIO/CHEM", 40), "C"),
+        sub(course("c-plain", "DBSC", "BACHELOR OF EDUCATION (SCIENCE)", 100), "C"),
+    ]
+    teaching.publish(
+        "DEDU",
+        "Education",
+        [
+            unit(
+                "u-edfo", "EDFO 112", ["c-mp", "c-bc"], [group("g-edfo", "GR C", [("c-mp", 60), ("c-bc", 40)], "STF/1")]
+            )
+        ],
+    )
+    teaching.publish(
+        "DBSC",
+        "Physical Sciences",
+        [
+            unit("u-math", "MATH 121", ["c-plain"], [group("g-math", "GR C", [("c-plain", 100)], "STF/2")]),
+            unit("u-sci", "SCED 101", ["c-plain"], [group("g-sci", "GR C", [("c-plain", 100)], "STF/3")]),
+            unit("u-geo", "GEOG 101", ["c-plain"], [group("g-geo", "GR C", [("c-plain", 100)], "STF/4")]),
+        ],
+    )
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    members = {
+        o["unit_code"]: sorted((m["label"], m["students"]) for g in o["groups"] for m in g["members"])
+        for o in ok(client.get(f"/api/terms/{term_id}/offerings"))
+    }
+    assert members["MATH 121"] == [("BED.MATH/PHYS Y1S1 (C)", 100)]
+    assert members["SCED 101"] == [("BACHELOR OF EDUCATION (SCIENCE) Y1S1 (C)", 100)]
+    assert members["GEOG 101"] == [("BACHELOR OF EDUCATION (SCIENCE) Y1S1 (C)", 100)]
+    assert members["EDFO 112"] == [("BED.BIO/CHEM Y1S1 (C)", 40), ("BED.MATH/PHYS Y1S1 (C)", 60)]
