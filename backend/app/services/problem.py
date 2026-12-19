@@ -38,8 +38,8 @@ LAB_FIRST_PREFIXES = ("COSC",)
 
 
 # Of the labs' free hours, what lab-first classes may take: the rest is slack, so the solver can
-# still fit the week together around the classes that must be in a lab.
-LAB_SHARE = 0.85
+# still give every class a room. 85% left one lab too full to fit 3-hour classes into (2026-12-19).
+LAB_SHARE = 0.75
 
 
 def _lab_first(unit_code: str) -> bool:
