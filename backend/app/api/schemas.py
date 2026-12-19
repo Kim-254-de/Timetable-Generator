@@ -93,7 +93,8 @@ class RoomBody(_Strict):
     active: bool = True
     unavailable: Slots = []
     exam_seats: Annotated[int, Field(ge=0, le=5000)] | None = None
-    for_exams: bool = True
+    # The Director's choice: yes or no overrules the administrator; empty (null) follows them.
+    for_exams: bool | None = None
 
 
 class RoomPatch(_Strict):

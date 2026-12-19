@@ -262,3 +262,13 @@ def test_rooms_for_manual_moves_are_the_active_ones(client, smarttt):
     codes = [r["code"] for r in ok(client.get(f"/api/terms/{term['id']}/rooms"))]
     assert "OLD 1" not in codes
     assert codes == sorted(codes, key=lambda c: (c.split()[0], c))
+
+
+def test_a_room_added_on_the_rooms_page_follows_the_administrator_for_exams(client, smarttt):
+    # The form sends "Used for exams" empty for a new room: "As the administrator set".
+    sign_in(client)
+    body = {"code": "SEM 1", "building": "STB", "capacity": 12, "room_type": "seminar", "active": True}
+    room = ok(client.post("/api/rooms", json={**body, "exam_seats": None, "for_exams": None}))
+    assert room["exam_override"] is None and room["for_exams"] is True
+    kept_out = ok(client.post("/api/rooms", json={**body, "code": "SEM 2", "for_exams": False}))
+    assert kept_out["for_exams"] is False
