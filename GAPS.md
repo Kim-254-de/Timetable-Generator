@@ -189,3 +189,10 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **What changed:** nothing in the Generator's code: Attendance may now send `members[].students: 0` (Attendance GAPS F-29), for an option class (B.A. Y4S2 (ENGL)) in its class's common unit. Import keeps it as a member with 0: the class is kept free while the group meets, and its students aren't counted in the room's size. Test: `test_a_class_with_0_students_in_a_group_is_kept_free_and_not_counted`.
 - **Frontend:** a group's member list may show a class with 0 students.
 - **Done when:** nothing further.
+
+### F-10 · High · Adding a room on the Rooms page failed: "Some fields are missing or invalid."
+- **Raised:** 2026-12-20, backend   **Status:** done (branch fix/add-room-for-exams)
+- **Why:** the Add room form sends `for_exams: null` ("Used for exams: As the administrator set") for a new room, but `POST /api/rooms` took only `true`/`false`, so every room added by hand was refused with a 422 that named no field.
+- **What changed:** `POST /api/rooms` takes `for_exams: true | false | null`, as `PATCH /api/rooms/{id}` already did; null (or left out) follows the administrator. The frontend's `errorMessage()` now adds the fields a `VALIDATION_ERROR` names: "Some fields are missing or invalid. for exams: Input should be a valid boolean." Test: `test_a_room_added_on_the_rooms_page_follows_the_administrator_for_exams`.
+- **Frontend:** done in the same branch (`lib/api.ts`). Every form's 422 message now lists its fields.
+- **Done when:** deployed.

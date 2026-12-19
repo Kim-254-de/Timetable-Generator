@@ -61,7 +61,13 @@ export function errorMessage(err: unknown, fallback = 'Something went wrong. Ple
     if (err.code === 'ECONNABORTED') return 'The server took too long to respond. Please try again.'
     if (!err.response) return 'Cannot reach the server. Check your connection.'
     const body = err.response.data as ApiErrorBody | undefined
-    if (body?.code && body.message) return body.message
+    // "Some fields are missing or invalid." alone doesn't say which: name them.
+    const fields = Array.isArray(body?.details)
+      ? (body.details as Array<{ field?: unknown; message?: unknown }>)
+          .filter((d) => typeof d?.message === 'string')
+          .map((d) => (typeof d.field === 'string' && d.field ? `${d.field.replace(/_/g, ' ')}: ${String(d.message)}` : String(d.message)))
+      : []
+    if (body?.code && body.message) return fields.length ? `${body.message} ${fields.join('; ')}.` : body.message
     if (err.response.status >= 500) return fallback
     return body?.message ?? fallback
   }
