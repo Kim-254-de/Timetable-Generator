@@ -29,6 +29,7 @@ department, each lecturer) to name the rules that cannot all hold.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -67,6 +68,8 @@ STATUS = {
     cp_model.UNKNOWN: "UNKNOWN",
 }
 ROOM_CANDIDATES = 12
+# Share of each room type kept free every hour: none first, then on each retry after rooms couldn't be given.
+ROOM_SLACK = (0.0, 0.1, 0.2)
 
 
 @dataclass
@@ -150,7 +153,7 @@ def _room_thresholds(problem: Problem, room_type: str, sessions: list[Session]) 
     return sorted(bands)
 
 
-def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool) -> _Phase1:
+def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool, room_slack: float = 0.0) -> _Phase1:
     model = cp_model.CpModel()
     m = _Phase1(model=model, units=units, b={}, families={})
 
@@ -229,6 +232,10 @@ def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool) 
             rooms = [r for r in problem.rooms if r.room_type == room_type and r.capacity >= c]
             for t in range(SLOTS):
                 supply = sum(1 for r in rooms if t not in r.unavailable)
+                # Slack (a retry after the rooms couldn't be given): keep some rooms free every hour, so a
+                # class of several hours can keep one room throughout. A lone room is never held back.
+                if room_slack and supply >= 2:
+                    supply = max(1, supply - math.ceil(supply * room_slack))
                 terms = [v for u, _s in needing for v in _cover(m, u, t)]
                 if len(terms) > supply:
                     limit(terms, supply, f"H1|{room_type}|{c}")
@@ -377,10 +384,16 @@ def explain_infeasible(problem: Problem, units: list[TimeUnit], time_limit_s: fl
 
 
 def solve_times(
-    problem: Problem, units: list[TimeUnit], deadline: float, share: float, workers: int, on_progress: Progress | None
+    problem: Problem,
+    units: list[TimeUnit],
+    deadline: float,
+    share: float,
+    workers: int,
+    on_progress: Progress | None,
+    room_slack: float = 0.0,
 ) -> tuple[str, dict[int, int], float | None]:
     """Phase 1, given `share` of the time left before `deadline` (time.monotonic()) once the model is built."""
-    m = _build_phase1(problem, units, with_families=False)
+    m = _build_phase1(problem, units, with_families=False, room_slack=room_slack)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = max(5.0, (deadline - time.monotonic()) * share)
     solver.parameters.num_workers = workers
@@ -428,6 +441,36 @@ def greedy_rooms(problem: Problem, starts: dict[str, int]) -> dict[str, str] | N
         for row in s.class_row_ids:
             row_buildings[(row, day)].add(rooms[best].building)
     return chosen
+
+
+def unroomable(problem: Problem, starts: dict[str, int]) -> list[dict[str, str]]:
+    """
+    The classes the greedy room pass couldn't seat (largest first at each time), saying which room
+    type ran out and when, for the Director: what to add or reopen on the Rooms page.
+    """
+    sessions = {s.key: s for s in problem.sessions}
+    busy: set[tuple[str, int]] = set()
+    stuck: list[dict[str, str]] = []
+    for key in sorted(starts, key=lambda k: (sessions[k].pinned is None, starts[k], -sessions[k].students)):
+        s, start = sessions[key], starts[key]
+        hours = list(covered(start, s.length))
+        free = [r for r in _candidates(problem, s, start, None) if not any((r, t) in busy for t in hours)]
+        if not free:
+            day = DAYS[slot_day(start)]
+            first, last = slot_hour(start), slot_hour(start) + s.length
+            kind = s.room_type.replace("_", " ")
+            stuck.append(
+                {
+                    "rule": "H1",
+                    "entity": s.label,
+                    "message": f"No {kind} free for {s.label} ({s.students} students) on {day} "
+                    f"{first:02d}:00-{last:02d}:00 for all its hours.",
+                }
+            )
+            continue
+        for t in hours:
+            busy.add((free[0], t))
+    return stuck
 
 
 def _candidates(problem: Problem, s: Session, start: int, limit: int | None, extra: str | None = None) -> list[str]:
@@ -550,52 +593,66 @@ def solve(
         )
 
     # The whole run, model building included, keeps to the time limit; rooms get
-    # what phase 1 leaves (they usually need well under a minute).
+    # what phase 1 leaves (they usually need well under a minute). When the times found can't all
+    # be given rooms (classes of several hours must keep one room throughout, and the per-hour room
+    # counts don't promise that), the times are found again keeping 10%, then 20%, of each room type
+    # free every hour; each retry has a short time of its own, so the run can go a little over.
     deadline = started + time_limit_s
-    status, unit_starts, _objective = solve_times(problem, units, deadline, 0.85, workers, on_progress)
-    if not unit_starts:
-        reasons = (
-            explain_infeasible(problem, units, min(120.0, time_limit_s))
-            if status == "INFEASIBLE"
-            else [
-                {
-                    "rule": "?",
-                    "entity": "timetable",
-                    "message": "No timetable was found in the time limit; try a longer run or relax pins.",
-                }
-            ]
-        )
-        return Solution(
-            placements={},
-            status=status,
-            solve_seconds=time.monotonic() - started,
-            failure={"stage": "time", "reasons": reasons, "count": len(reasons)},
-        )
+    stuck: list[dict[str, str]] = []
+    room_of: dict[str, str] = {}
+    room_status = "UNKNOWN"
+    status = "UNKNOWN"
+    starts: dict[str, int] = {}
+    for attempt, slack in enumerate(ROOM_SLACK):
+        if attempt:
+            deadline = max(deadline, time.monotonic() + max(60.0, time_limit_s * 0.25))
+            logger.info("Rooms couldn't be given; finding the times again with %d%% of rooms kept free", slack * 100)
+        status, unit_starts, _objective = solve_times(problem, units, deadline, 0.85, workers, on_progress, slack)
+        if not unit_starts:
+            if attempt:
+                break  # the slack is too much for this term: report the rooms, not the times
+            reasons = (
+                explain_infeasible(problem, units, min(120.0, time_limit_s))
+                if status == "INFEASIBLE"
+                else [
+                    {
+                        "rule": "?",
+                        "entity": "timetable",
+                        "message": "No timetable was found in the time limit; try a longer run or relax pins.",
+                    }
+                ]
+            )
+            return Solution(
+                placements={},
+                status=status,
+                solve_seconds=time.monotonic() - started,
+                failure={"stage": "time", "reasons": reasons, "count": len(reasons)},
+            )
 
-    starts = {s.key: unit_starts[u.id] for u in units for s in u.sessions}
-    seed = greedy_rooms(problem, starts)
-    remaining = max(15.0, deadline - time.monotonic())
-    room_status, room_of = solve_rooms(problem, starts, remaining, workers, ROOM_CANDIDATES, on_progress, seed)
-    if not room_of and seed is not None:
-        room_status, room_of = "FEASIBLE", seed
+        starts = {s.key: unit_starts[u.id] for u in units for s in u.sessions}
+        seed = greedy_rooms(problem, starts)
+        remaining = max(15.0, deadline - time.monotonic())
+        room_status, room_of = solve_rooms(problem, starts, remaining, workers, ROOM_CANDIDATES, on_progress, seed)
+        if not room_of and seed is not None:
+            room_status, room_of = "FEASIBLE", seed
+        if not room_of:
+            room_status, room_of = solve_rooms(problem, starts, max(30.0, remaining), workers, None, on_progress)
+        if room_of:
+            break
+        stuck = unroomable(problem, starts)
     if not room_of:
-        room_status, room_of = solve_rooms(problem, starts, max(30.0, remaining), workers, None, on_progress)
-    if not room_of:
+        reasons = stuck[:50] or [
+            {
+                "rule": "H1",
+                "entity": "rooms",
+                "message": "The times found cannot all be given rooms; re-run, or add rooms.",
+            }
+        ]
         return Solution(
             placements={},
             status="INFEASIBLE",
             solve_seconds=time.monotonic() - started,
-            failure={
-                "stage": "rooms",
-                "count": 1,
-                "reasons": [
-                    {
-                        "rule": "H1",
-                        "entity": "rooms",
-                        "message": "The times found cannot all be given rooms; re-run, or add rooms.",
-                    }
-                ],
-            },
+            failure={"stage": "rooms", "count": len(stuck) or 1, "reasons": reasons},
         )
 
     placements = {key: Placement(start=starts[key], room_id=room_of[key]) for key in starts}
