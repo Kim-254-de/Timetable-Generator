@@ -573,3 +573,40 @@ def test_a_letter_only_bed_group_is_its_combination_classes(client, teaching):
     assert members["SCED 101"] == [("BACHELOR OF EDUCATION (SCIENCE) Y1S1 (C)", 100)]
     assert members["GEOG 101"] == [("BACHELOR OF EDUCATION (SCIENCE) Y1S1 (C)", 100)]
     assert members["EDFO 112"] == [("BED.BIO/CHEM Y1S1 (C)", 40), ("BED.MATH/PHYS Y1S1 (C)", 60)]
+
+
+def test_a_class_with_0_students_in_a_group_is_kept_free_and_not_counted(client, teaching, db):
+    """B.A. Y4S2's common unit: the class with its number, its English option class with 0."""
+    sign_in(client)
+    term_id = new_term(client)
+    teaching.courses = [
+        course("c-ba", "DHUM", "BACHELOR OF ARTS", 125, year=4),
+        {**course("c-engl", "DHUM", "BACHELOR OF ARTS", 40, year=4), "sub_class": "ENGL"},
+    ]
+    teaching.publish(
+        "DHUM",
+        "Humanities",
+        [
+            unit(
+                "u-cosl", "COSL 423", ["c-ba", "c-engl"], [group("g-cosl", "", [("c-ba", 125), ("c-engl", 0)], "STF/1")]
+            ),
+            unit("u-engl", "ENGL 417", ["c-engl"], [group("g-engl", "", [("c-engl", 40)], "STF/2")]),
+        ],
+    )
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    found = {o["unit_code"]: o["groups"][0] for o in ok(client.get(f"/api/terms/{term_id}/offerings"))}
+    assert found["COSL 423"]["student_count"] == 125
+    assert sorted((m["label"], m["students"]) for m in found["COSL 423"]["members"]) == [
+        ("BACHELOR OF ARTS Y4S1", 125),
+        ("BACHELOR OF ARTS Y4S1 (ENGL)", 0),
+    ]
+    # Both classes' weeks hold the common unit: the solver never puts English at that time.
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run
+    sessions = {
+        s.key.split("-")[0]: s
+        for s in db.scalars(select(DraftSession).where(DraftSession.draft_id == uuid.UUID(run["draft_id"])))
+    }
+    assert set(sessions) == {"COSL423", "ENGL417"}
+    a, b = sessions["COSL423"], sessions["ENGL417"]
+    assert not set(covered(a.start_slot, a.length)) & set(covered(b.start_slot, b.length))
