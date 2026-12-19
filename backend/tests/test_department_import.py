@@ -474,3 +474,54 @@ def test_a_lecturer_named_later_reaches_the_published_timetable_without_moving_a
 
     # Asked again with nothing new: no new version.
     assert ok(client.post(url, headers=key))["version"] is None
+
+
+def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, db):
+    """
+    One lab (60 hours a week) and 16 COSC classes of 4 hours (64): the run doesn't fail; the classes with
+    practicals get the lab first, then those with a known size, and the rest go to lecture halls.
+    """
+    sign_in(client)
+    term_id = new_term(client)
+    ok(
+        client.post(
+            "/api/rooms/bulk",
+            json={"rows": [{"code": "LAB 1", "building": "LAB", "capacity": "60", "room_type": "Lab"}]},
+        )
+    )
+    teaching.courses = [course(f"c{i}", "DCOMP", f"BSC.CS{i}", 0 if i >= 12 else 40) for i in range(16)]
+    units = [
+        unit(
+            f"u{i}",
+            f"COSC {100 + i}",
+            [f"c{i}"],
+            [
+                group(
+                    f"g{i}",
+                    "",
+                    [(f"c{i}", 0 if i >= 12 else 40)],
+                    f"STF/{i}",
+                    f"Lect Number{i}",
+                    practical_hours=30 if i < 6 else 0,
+                )
+            ],
+            hours=4,
+            length=2,
+        )
+        for i in range(16)
+    ]
+    teaching.publish("DCOMP", "Computer Science", units)
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 30}))
+    assert run["status"] == "succeeded", run
+    lab = ok(client.get("/api/rooms"))
+    lab_id = next(r["id"] for r in (lab["rooms"] if isinstance(lab, dict) else lab) if r["code"] == "LAB 1")
+    in_lab = sorted(
+        {
+            s.key.split("-")[0]
+            for s in db.scalars(select(DraftSession).where(DraftSession.draft_id == uuid.UUID(run["draft_id"])))
+            if str(s.smarttt_room_id) == str(lab_id)
+        }
+    )
+    # 85% of 60 hours is 51: twelve 4-hour classes. The six with practicals, then six with a known size.
+    assert in_lab == [f"COSC{100 + i}" for i in range(12)]

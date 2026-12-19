@@ -141,3 +141,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **Why it matters:** the Publications list will show versions published by Smart Attendance; a future Term page note could show `clashes`.
 - **Done when:** nothing further.
 
+### F-3 · Low · Computing classes take the labs only while the labs' hours last
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** COSC classes still go to a lab first, but only up to 85% of the labs' free hours: those with practical hours first, then those with a known number of students, most practical hours first; the rest go to their unit's own room type. A run no longer fails with "Classes of 0+ students need 200 lab-hours; rooms that size offer 60." (user's decision).
+- **Why it matters:** draft grids may show COSC classes in lecture halls when the labs are full.
+- **Done when:** nothing further.
+
