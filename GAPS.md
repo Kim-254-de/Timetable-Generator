@@ -153,3 +153,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **Why it matters:** the Director must import again for units already imported to take 3 hours.
 - **Done when:** nothing further.
 
+### F-5 · Medium · When rooms can't be given, the solver tries again; a failure names the class, room type and time
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** a run whose times couldn't all be given rooms ("The times found cannot all be given rooms") now finds the times again keeping 10%, then 20%, of each room type free every hour, so a class of several hours can keep one room throughout (common now that every class is 3 hours). Each retry has a short time of its own, so a run can take a little longer than its limit. If it still fails, `failure.reasons` name each class that found no room: "No lab free for COSC 120 (40 students) on TUE 10:00-13:00 for all its hours." (`stage` stays `rooms`, `count` is how many).
+- **Why it matters:** the run page shows those reasons as they come; nothing to change unless the list should be grouped.
+- **Done when:** nothing further.
+

@@ -244,3 +244,37 @@ def test_group_proposal():
     assert len(split) == 2  # the 300-student row is split into two parallel groups
     assert propose([RowDemand("x", "X", 40)], 100)[0].label == ""
     assert group_labels(28)[-2:] == ["GR AA", "GR AB"]
+
+
+def test_rooms_that_cant_be_given_are_retried_with_rooms_kept_free(monkeypatch):
+    """Classes of several hours must keep one room throughout: when the first times found can't all be
+    given rooms, the times are found again keeping some of each room type free every hour."""
+    sessions = [_session(f"S{i}", length=3, rows=(f"R{i}",)) for i in range(6)]
+    problem = _problem(sessions, rooms=[_room("H1"), _room("H2"), _room("H3")], rows=tuple(f"R{i}" for i in range(6)))
+    slacks: list[float] = []
+    real_times, real_rooms = cpsat.solve_times, cpsat.solve_rooms
+
+    def times(*args, **kwargs):
+        slacks.append(args[6] if len(args) > 6 else kwargs.get("room_slack", 0.0))
+        return real_times(*args, **kwargs)
+
+    def rooms(problem, starts, *args, **kwargs):
+        # The first attempt's times "can't" be given rooms.
+        return ("INFEASIBLE", {}) if len(slacks) == 1 else real_rooms(problem, starts, *args, **kwargs)
+
+    monkeypatch.setattr(cpsat, "solve_times", times)
+    monkeypatch.setattr(cpsat, "solve_rooms", rooms)
+    monkeypatch.setattr(cpsat, "greedy_rooms", lambda problem, starts: None)
+    solution = cpsat.solve(problem, time_limit_s=20, workers=1)
+    assert solution.placements and not check(problem, solution.placements)
+    assert slacks == [0.0, 0.1]
+
+
+def test_a_failed_room_stage_names_the_class_the_room_type_and_the_time():
+    sessions = [
+        _session("A", ("R1",), length=3, students=40, room_type="lab"),
+        _session("B", ("R2",), length=3, students=30, room_type="lab"),
+    ]
+    problem = _problem(sessions, rooms=[_room("LAB 1", cap=60, kind="lab")])
+    stuck = cpsat.unroomable(problem, {"A": 0, "B": 1})
+    assert [r["message"] for r in stuck] == ["No lab free for B (30 students) on MON 08:00-11:00 for all its hours."]
