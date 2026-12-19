@@ -171,3 +171,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **Publishing:** unchanged: one publish sends both copies (SMARTTT and Attendance already take `SAT`).
 - **Frontend done:** copy tabs on the draft page (downloads follow the tab), the grid and the move panel use the copy's days and hours, the term form has the teaching hours, the term details show them, H7 in the rules list.
 - **Done when:** nothing further.
+
+### F-7 · Medium · A department's evening and weekend marks keep their own part of the week
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/weekend-classes-saturday)
+- **What changed (user's rule):** in the evening copy, a class its department marked **weekend** is taught on Saturday only, one marked **evening** on weekday evenings only; postgraduate classes with no mark use both (as in F-6). A class of rows with both marks may use either. Moving a weekend class to a weekday evening (or the reverse) is refused with H7, naming the hours: "BBM 110 #1 is outside Saturday (08:00-17:00)."
+- **Why it matters:** no API change (copies, grid and downloads are as in F-6). The term form's hints now say which classes each of the evening and Saturday hours are for.
+- **Done when:** nothing further.

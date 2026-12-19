@@ -7,6 +7,7 @@ The Director sets the hours; one publish sends both; each copy is viewed and dow
 
 from __future__ import annotations
 
+from dataclasses import replace
 from io import BytesIO
 from typing import Any
 
@@ -18,6 +19,8 @@ from app.solver.model import (
     DAYS,
     EVENING,
     REGULAR,
+    SATURDAYS,
+    WEEKNIGHTS,
     ClassRow,
     Hours,
     Problem,
@@ -119,7 +122,8 @@ def test_an_evening_row_with_no_room_in_its_hours_is_named() -> None:
 def _departments(teaching: FakeTeaching) -> None:
     """
     Computer Science: BSC.CS (regular), MSC.CS (postgraduate: takes COSC 801), and COSC 110 taught
-    to both (a mixed unit). Business: MBA (MBAD 861) and BCOM marked evening by the department.
+    to both (a mixed unit). Business: MBA (MBAD 861), BCOM marked evening by the department, and
+    BBM marked weekend.
     One lecturer teaches day and evening classes.
     """
     bcom = {**course("c-bcom", "DBUS", "BCOM", 40), "mode": "evening"}
@@ -128,6 +132,7 @@ def _departments(teaching: FakeTeaching) -> None:
         course("c-msc", "DCOMP", "MSC.CS", 15),
         course("c-mba", "DBUS", "MBA", 20),
         bcom,
+        {**course("c-bbm", "DBUS", "BBM", 30), "mode": "weekend"},
     ]
     teaching.publish(
         "DCOMP",
@@ -149,6 +154,7 @@ def _departments(teaching: FakeTeaching) -> None:
         [
             unit("u-861", "MBAD 861", ["c-mba"], [group("g-861", "", [("c-mba", 20)], "STF/1")]),
             unit("u-101", "BCOM 101", ["c-bcom"], [group("g-101", "", [("c-bcom", 40)], "STF/3")]),
+            unit("u-bbm", "BBM 110", ["c-bbm"], [group("g-bbm", "", [("c-bbm", 30)], "STF/4")]),
         ],
     )
 
@@ -187,8 +193,12 @@ def test_one_run_makes_a_regular_and_an_evening_copy(client, teaching):
     evening = ok(client.get(f"/api/drafts/{draft}?view=row&copy=evening"))
     everything = ok(client.get(f"/api/drafts/{draft}?view=row"))
     assert _codes(regular) == {"COSC 103"}
-    assert _codes(evening) == {"COSC 801", "COSC 110", "MBAD 861", "BCOM 101"}
-    assert everything["copies"] == {"regular": 1, "evening": 4}
+    assert _codes(evening) == {"COSC 801", "COSC 110", "MBAD 861", "BCOM 101", "BBM 110"}
+    assert everything["copies"] == {"regular": 1, "evening": 5}
+    # The department's mark holds: evening on weekday evenings, weekend on Saturday.
+    days = {c["unit_code"]: c["day"] for e in evening["entities"] for c in e["cells"]}
+    assert days["BCOM 101"] != "SAT"
+    assert days["BBM 110"] == "SAT"
     assert everything["draft"]["violation_count"] == 0
     assert regular["days"] == ["MON", "TUE", "WED", "THU", "FRI"]
     assert (regular["first_hour"], regular["hours"]) == (8, 10)
@@ -237,7 +247,7 @@ def test_one_run_makes_a_regular_and_an_evening_copy(client, teaching):
     times = ok(
         client.get(f"/api/integrations/attendance/terms/{term_id}/times", headers={"X-API-Key": "test-attendance-key"})
     )
-    assert len(times["classes"]) == 5
+    assert len(times["classes"]) == 6
 
 
 def test_the_director_sets_the_hours(client):
@@ -252,3 +262,49 @@ def test_the_director_sets_the_hours(client):
     assert client.patch(f"/api/terms/{term_id}", json={"evening_end": 23}).status_code == 422
     term = ok(client.patch(f"/api/terms/{term_id}", json={"saturday_end": 18, "evening_end": 22}))
     assert (term["saturday_end"], term["evening_end"]) == (18, 22)
+
+
+def test_a_department_mark_keeps_its_part_of_the_evening_copy() -> None:
+    """Evening-marked classes keep to weekday evenings, weekend-marked ones to Saturday, both in one solve."""
+    sessions = [_session(f"W{i}", "WEEKEND", EVENING) for i in range(2)]
+    sessions = [Session(**{**s.__dict__, "part": SATURDAYS}) for s in sessions]
+    sessions += [Session(**{**_session(f"N{i}", "NIGHT", EVENING).__dict__, "part": WEEKNIGHTS}) for i in range(3)]
+    problem = Problem(
+        rooms=[Room("A", "A", "A", 100, "lecture_hall")],
+        class_rows=[ClassRow("WEEKEND", "WEEKEND"), ClassRow("NIGHT", "NIGHT")],
+        sessions=sessions,
+        department_capacity={},
+    )
+    result = cpsat.solve(problem, time_limit_s=20, workers=2)
+    assert check(problem, result.placements) == []
+    assert all(slot_day(result.placements[f"W{i}"].start) == 5 for i in range(2))
+    assert all(slot_day(result.placements[f"N{i}"].start) < 5 for i in range(3))
+    # A weekend class moved to a weekday evening breaks H7.
+    moved = {**result.placements, "W0": replace(result.placements["W0"], start=slot(0, 17))}
+    assert any(v.rule == "H7" and "Saturday (08:00-17:00)" in v.message for v in check(problem, moved))
+
+
+def test_which_part_of_the_week_a_class_keeps_to() -> None:
+    from types import SimpleNamespace
+
+    from app.services.problem import schedule_of
+
+    night, weekend, pg, ug = (SimpleNamespace(class_row_id=n) for n in ("night", "weekend", "pg", "ug"))
+    marks = {
+        "night": frozenset({WEEKNIGHTS}),
+        "weekend": frozenset({SATURDAYS}),
+        "pg": frozenset({WEEKNIGHTS, SATURDAYS}),
+    }
+
+    def of(code: str, *members: SimpleNamespace) -> tuple[str, str]:
+        return schedule_of(SimpleNamespace(unit_code=code), SimpleNamespace(members=list(members)), marks)  # type: ignore[arg-type]
+
+    assert of("COSC 103", ug) == (REGULAR, "")
+    assert of("BCOM 101", night) == (EVENING, WEEKNIGHTS)
+    assert of("BBM 110", weekend) == (EVENING, SATURDAYS)
+    assert of("MBAD 861", pg) == (EVENING, "")
+    assert of("MBAD 861") == (EVENING, "")
+    # Taught with an unmarked postgraduate row, a marked row's part still holds.
+    assert of("COSC 110", weekend, pg, ug) == (EVENING, SATURDAYS)
+    # Rows marked evening and weekend in one class: no part fits both, so either.
+    assert of("COSC 110", night, weekend) == (EVENING, "")

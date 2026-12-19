@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from app.solver.model import EVENING, Problem, Session, covered, valid_start
+from app.solver.model import EVENING, SATURDAYS, WEEKNIGHTS, Problem, Session, covered, valid_start
 
 
 @dataclass(frozen=True)
@@ -19,13 +19,27 @@ class Finding:
     message: str
 
 
-def reach(problem: Problem, sessions: list[Session] | set[str]) -> frozenset[int]:
-    """The hours these sessions (or schedules) may use between them."""
-    schedules = sessions if isinstance(sessions, set) else {s.schedule for s in sessions}
+def reach(problem: Problem, sessions: list[Session] | set[tuple[str, str]]) -> frozenset[int]:
+    """The hours these sessions (or (schedule, part) pairs) may use between them."""
+    kinds = sessions if isinstance(sessions, set) else {(s.schedule, s.part) for s in sessions}
     out: frozenset[int] = frozenset()
-    for schedule in schedules:
-        out |= problem.window(schedule)
+    for schedule, part in kinds:
+        out |= problem.window(schedule, part)
     return out
+
+
+def hours_in_words(problem: Problem, s: Session) -> str:
+    """The hours a session may use: 'weekday evenings (17:00-21:00)', 'Saturday (08:00-17:00)'..."""
+    h = problem.hours
+    nights = f"weekday evenings ({h.evening[0]:02d}:00-{h.evening[1]:02d}:00)"
+    saturday = f"Saturday ({h.saturday[0]:02d}:00-{h.saturday[1]:02d}:00)"
+    if s.schedule != EVENING:
+        return f"the weekday teaching hours ({h.day[0]:02d}:00-{h.day[1]:02d}:00)"
+    if s.part == WEEKNIGHTS:
+        return nights
+    if s.part == SATURDAYS:
+        return saturday
+    return f"{nights} and {saturday}"
 
 
 def feasible_starts(s: Session, problem: Problem) -> list[int]:
@@ -36,7 +50,7 @@ def feasible_starts(s: Session, problem: Problem) -> list[int]:
     """
     if s.pinned is not None:
         return [s.pinned.start] if valid_start(s.pinned.start, s.length) else []
-    window = problem.window(s.schedule)
+    window = problem.window_of(s)
     blocked: set[int] = set()
     rows = problem.rows_by_id()
     for row_id in s.class_row_ids:
@@ -63,17 +77,15 @@ def run(problem: Problem) -> list[Finding]:
     rows = problem.rows_by_id()
     # Each count below is against the hours its classes may use: a regular class row's week is
     # Monday-Friday in the day's hours, an evening one's weekday evenings and Saturday.
-    row_schedules: dict[str, set[str]] = defaultdict(set)
+    row_schedules: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for s in problem.sessions:
         for row_id in s.class_row_ids:
-            row_schedules[row_id].add(s.schedule)
+            row_schedules[row_id].add((s.schedule, s.part))
 
     for s in problem.sessions:
         if not feasible_starts(s, problem):
-            when = "weekday evenings and Saturday" if s.schedule == EVENING else "the weekday teaching hours"
-            findings.append(
-                Finding("H8", s.label, f"{s.label} ({s.length} h) has no free time left in {when} of the week.")
-            )
+            when = hours_in_words(problem, s)
+            findings.append(Finding("H8", s.label, f"{s.label} ({s.length} h) has no free time left in {when}."))
         if not suitable_rooms(s, problem):
             findings.append(
                 Finding(
@@ -141,12 +153,12 @@ def run(problem: Problem) -> list[Finding]:
 
     # H13: a lecturer's classes must fit in the teaching week.
     lecturer_hours: dict[str, int] = defaultdict(int)
-    lecturer_schedules: dict[str, set[str]] = defaultdict(set)
+    lecturer_schedules: dict[str, set[tuple[str, str]]] = defaultdict(set)
     names: dict[str, str] = {}
     for s in problem.sessions:
         if s.lecturer_id:
             lecturer_hours[s.lecturer_id] += s.length
-            lecturer_schedules[s.lecturer_id].add(s.schedule)
+            lecturer_schedules[s.lecturer_id].add((s.schedule, s.part))
             names[s.lecturer_id] = s.lecturer_name or s.lecturer_id
     for lecturer, hours in lecturer_hours.items():
         week_hours = len(reach(problem, lecturer_schedules[lecturer]))
@@ -161,11 +173,11 @@ def run(problem: Problem) -> list[Finding]:
 
     # H9: a department's teaching hours with no lecturer named must fit its lecturers x 60.
     dept_hours: dict[int, int] = defaultdict(int)
-    dept_schedules: dict[int, set[str]] = defaultdict(set)
+    dept_schedules: dict[int, set[tuple[str, str]]] = defaultdict(set)
     for s in problem.sessions:
         if not s.lecturer_id:
             dept_hours[s.department_id] += s.length
-            dept_schedules[s.department_id].add(s.schedule)
+            dept_schedules[s.department_id].add((s.schedule, s.part))
     for dept, hours in dept_hours.items():
         week_hours = len(reach(problem, dept_schedules[dept]))
         cap = problem.department_capacity.get(dept)
