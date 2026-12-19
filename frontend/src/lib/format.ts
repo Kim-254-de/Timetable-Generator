@@ -1,9 +1,13 @@
 import type { Day } from './types'
 
-export const DAYS: Day[] = ['MON', 'TUE', 'WED', 'THU', 'FRI']
-export const DAY_NAMES: Record<Day, string> = { MON: 'Monday', TUE: 'Tuesday', WED: 'Wednesday', THU: 'Thursday', FRI: 'Friday' }
+/** The slot grid (as the backend's app.solver.model): Monday-Saturday x 07:00-22:00, 90 one-hour slots. */
+export const DAYS: Day[] = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+export const DAY_NAMES: Record<Day, string> = {
+  MON: 'Monday', TUE: 'Tuesday', WED: 'Wednesday', THU: 'Thursday', FRI: 'Friday', SAT: 'Saturday',
+}
 export const FIRST_HOUR = 7
-export const HOURS = 12
+export const LAST_HOUR = 22
+export const HOURS = LAST_HOUR - FIRST_HOUR
 
 export const slotOf = (day: Day, hour: number) => DAYS.indexOf(day) * HOURS + (hour - FIRST_HOUR)
 export const slotDay = (slot: number) => DAYS[Math.floor(slot / HOURS)]
@@ -35,6 +39,7 @@ export const RULES: Record<string, string> = {
   H4: 'Wrong room type',
   H5: 'Not scheduled',
   H6: 'Outside teaching hours',
+  H7: "Outside its copy's hours",
   H8: 'Unavailable hour',
   H9: 'Department over its lecturers',
   H10: 'Pinned session moved',

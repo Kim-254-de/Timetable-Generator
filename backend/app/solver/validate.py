@@ -12,6 +12,8 @@ from collections import defaultdict
 
 from app.solver.model import (
     DAYS,
+    EVENING,
+    SCHEDULES,
     Placement,
     Problem,
     Violation,
@@ -26,9 +28,21 @@ def _when(t: int) -> str:
     return f"{DAYS[slot_day(t)]} {slot_hour(t):02d}:00"
 
 
+def _hours_of(problem: Problem, schedule: str) -> str:
+    """The hours a schedule may use, in words: 'weekday evenings 17:00-21:00 and Saturday 08:00-17:00'."""
+    h = problem.hours
+    if schedule == EVENING:
+        return (
+            f"evening hours (weekdays {h.evening[0]:02d}:00-{h.evening[1]:02d}:00, "
+            f"Saturday {h.saturday[0]:02d}:00-{h.saturday[1]:02d}:00)"
+        )
+    return f"teaching hours (Monday-Friday {h.day[0]:02d}:00-{h.day[1]:02d}:00)"
+
+
 def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]:
     """Every hard-rule violation (H1-H10, H13) in the placements."""
     rooms = problem.rooms_by_id()
+    windows = {schedule: problem.window(schedule) for schedule in SCHEDULES}
     rows = problem.rows_by_id()
     out: list[Violation] = []
 
@@ -48,8 +62,10 @@ def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]
             out.append(Violation("H5", f"{s.label} is not scheduled.", (s.key,)))
             continue
         if not valid_start(p.start, s.length):
-            out.append(Violation("H6", f"{s.label} must fit in one day between 07:00 and 19:00.", (s.key,)))
+            out.append(Violation("H6", f"{s.label} must start and end on the same day.", (s.key,)))
             continue
+        if not windows[s.schedule].issuperset(covered(p.start, s.length)):
+            out.append(Violation("H7", f"{s.label} is outside {_hours_of(problem, s.schedule)}.", (s.key,)))
         room = rooms.get(p.room_id)
         if room is None:
             out.append(Violation("H4", f"{s.label} is in an unknown room.", (s.key,)))

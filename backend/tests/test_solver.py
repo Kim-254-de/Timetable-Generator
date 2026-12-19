@@ -5,6 +5,7 @@ import itertools
 from app.solver import cpsat, precheck
 from app.solver.groups import RowDemand, group_labels, propose
 from app.solver.model import (
+    SLOTS,
     ClassRow,
     Placement,
     Problem,
@@ -135,7 +136,7 @@ def test_pinned_session_stays_put():
 
 
 def test_unavailable_hours_are_avoided():
-    blocked = frozenset(t for t in range(60) if slot_hour(t) < 17)  # only 17:00-19:00 free
+    blocked = frozenset(t for t in range(SLOTS) if slot_hour(t) < 17)  # only 17:00-19:00 free
     rows = [ClassRow(id="R1", label="R1", unavailable=blocked)]
     problem = Problem(
         rooms=[_room("A")], class_rows=rows, sessions=[_session("U", ("R1",))], department_capacity={1: 5}
@@ -221,7 +222,9 @@ def test_validator_catches_each_rule():
     rules = {v.rule for v in check(problem, placements)}
     assert {"H1", "H2", "H3", "H4", "H9", "H13"} <= rules
     assert {v.rule for v in check(problem, {})} == {"H5"}
-    assert "H6" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 18), "A")})}
+    # 21:00-23:00 runs past the day's last hour; 18:00-20:00 is a real hour, but not a regular class's.
+    assert "H6" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 21), "A")})}
+    assert "H7" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 18), "A")})}
 
 
 def test_scoring_counts_gaps_and_edges():

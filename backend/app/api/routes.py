@@ -467,8 +467,11 @@ def term_runs(term_id: str, _me: Me, db: Db) -> dict[str, Any]:
 
 
 @router.get("/drafts/{draft_id}")
-def get_draft(draft_id: str, _me: Me, db: Db, view: str = Query("row")) -> dict[str, Any]:
-    return ok(drafts.grid(db, drafts.get_draft(db, draft_id), view))
+def get_draft(
+    draft_id: str, _me: Me, db: Db, view: str = Query("row"), copy: str | None = Query(None)
+) -> dict[str, Any]:
+    """The draft's grid; `copy` regular or evening shows that copy of the timetable alone."""
+    return ok(drafts.grid(db, drafts.get_draft(db, draft_id), view, copy))
 
 
 @router.patch("/drafts/{draft_id}/sessions/{key}")
@@ -511,16 +514,22 @@ EXPORTS = {
 
 
 @router.get("/drafts/{draft_id}/export.{fmt}")
-def export_draft(draft_id: str, fmt: str, identity: Me, db: Db, view: str = Query("row")) -> Response:
-    """The timetable as PDF, Word (.docx) or Excel (.xlsx), by class row, lecture hall or department."""
+def export_draft(
+    draft_id: str, fmt: str, identity: Me, db: Db, view: str = Query("row"), copy: str | None = Query(None)
+) -> Response:
+    """
+    The timetable as PDF, Word (.docx) or Excel (.xlsx), by class row, lecture hall or department:
+    one copy (`copy` regular: Monday-Friday; evening: weekday evenings and Saturday), or every class.
+    """
     if fmt not in EXPORTS:
         raise ApiError(404, "NOT_FOUND", "Downloads are .pdf, .docx or .xlsx.")
     media_type, build = EXPORTS[fmt]
     draft = drafts.get_draft(db, draft_id)
-    data = drafts.grid(db, draft, view)
+    data = drafts.grid(db, draft, view, copy)
     term = setup.get_term(db, str(draft.term_id))
     content = build(term, data, identity.full_name)
-    filename = f"teaching-timetable-{term.academic_year.replace('/', '-')}-S{term.semester}-{view}.{fmt}"
+    part = f"-{copy}" if copy else ""
+    filename = f"teaching-timetable-{term.academic_year.replace('/', '-')}-S{term.semester}{part}-{view}.{fmt}"
     return Response(
         content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )

@@ -42,6 +42,7 @@ from app.solver import precheck
 from app.solver.model import (
     DAYS,
     HOURS_PER_DAY,
+    REGULAR,
     SLOTS,
     Placement,
     Problem,
@@ -288,9 +289,13 @@ def _phase1_objective(
         occupancy = m.row_occupancy[row_id]
         for d in range(len(DAYS)):
             base = d * HOURS_PER_DAY
+            if not any(occupancy[base + h] for h in range(HOURS_PER_DAY)):
+                continue  # the row can't be taught that day (a regular row on Saturday)
             day_occ = [sum(occupancy[base + h]) for h in range(HOURS_PER_DAY)]
             if w.gaps:
                 for h in range(1, HOURS_PER_DAY - 1):
+                    if not occupancy[base + h - 1] or not occupancy[base + h + 1]:
+                        continue  # no class can be on both sides of this hour
                     gap = model.new_bool_var("")
                     model.add(gap >= day_occ[h - 1] + day_occ[h + 1] - day_occ[h] - 1)
                     cost.append(w.gaps * gap)
@@ -316,7 +321,12 @@ def _phase1_objective(
 
     for u in m.units:
         for p, var in m.b[u.id].items():
-            edge = sum(1 for t in covered(p, u.length) if slot_hour(t) == 7 or slot_hour(t) >= 17)
+            # S4 is about the regular day; evening classes are meant to be in the evening.
+            edge = (
+                sum(1 for t in covered(p, u.length) if slot_hour(t) == 7 or slot_hour(t) >= 17)
+                if u.sessions[0].schedule == REGULAR
+                else 0
+            )
             if edge and w.edge_hours:
                 cost.append(w.edge_hours * edge * len(u.sessions) * var)
         previous = u.sessions[0].previous

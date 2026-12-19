@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 from app.models import ClassRow, Department, Draft, Group, RunMode, Snapshot, Term, UnitOffering
 from app.solver.model import (
     DAYS,
-    SLOTS,
+    EVENING,
+    REGULAR,
+    Hours,
     Placement,
     Problem,
     Room,
@@ -59,7 +61,9 @@ def room_type_for(unit_code: str, own_type: str, students: int, largest: dict[st
     return own_type if own_type != "lab" else "lecture_hall"
 
 
-def lab_groups(offerings: list[UnitOffering], rooms: list[Room], largest: dict[str, int]) -> set[uuid.UUID]:
+def lab_groups(
+    offerings: list[UnitOffering], rooms: list[Room], largest: dict[str, int], week: frozenset[int] | None = None
+) -> set[uuid.UUID]:
     """
     The computing classes (COSC) that go to a lab, while the labs' hours last (user's decision,
     2026-12-19): first those with practical hours, then those whose size is known, the most
@@ -67,7 +71,9 @@ def lab_groups(offerings: list[UnitOffering], rooms: list[Room], largest: dict[s
     timetable can always be made, however many computing classes the departments publish.
     Units whose own type is lab (not lab-first ones) keep the labs they need first.
     """
-    supply = int(sum(SLOTS - len(r.unavailable) for r in rooms if r.room_type == "lab") * LAB_SHARE)
+    # The labs' hours in the regular teaching week (where computing classes mostly are).
+    week_slots = week if week is not None else Hours().window(REGULAR)
+    supply = int(sum(len(week_slots - r.unavailable) for r in rooms if r.room_type == "lab") * LAB_SHARE)
     wanted: list[tuple[tuple[int, int, float, str, str], uuid.UUID, int]] = []
     for o in offerings:
         hours = sum(o.session_lengths())
@@ -89,6 +95,58 @@ def lab_groups(offerings: list[UnitOffering], rooms: list[Room], largest: dict[s
             chosen.add(group_id)
             supply -= hours
     return chosen
+
+
+# Class modes (a department's, in Attendance) whose classes are in the evening copy.
+EVENING_MODES = frozenset({"evening", "weekend"})
+
+
+def is_postgraduate_unit(unit_code: str) -> bool:
+    """
+    A postgraduate unit (Masters, postgraduate diploma, PhD): its number is 500 or more (user's rule,
+    2026-12-19). 'MBAD 861', 'EDUC 5101' yes; 'COSC 103', 'DIIT 0275' (a diploma's 275) no.
+    """
+    m = re.search(r"\d{3,4}", unit_code)
+    if m is None:
+        return False
+    digits = m.group(0).lstrip("0")
+    return len(digits) >= 3 and digits[0] >= "5"
+
+
+def term_hours(term: Term) -> Hours:
+    """The Director's teaching hours for the term (H7)."""
+
+    def pair(start: int | None, end: int | None, default: tuple[int, int]) -> tuple[int, int]:
+        return (start if start is not None else default[0], end if end is not None else default[1])
+
+    base = Hours()
+    return Hours(
+        day=pair(term.day_start, term.day_end, base.day),
+        evening=pair(term.evening_start, term.evening_end, base.evening),
+        saturday=pair(term.saturday_start, term.saturday_end, base.saturday),
+    )
+
+
+def evening_rows(offerings: list[UnitOffering], rows: dict[uuid.UUID, ClassRow]) -> set[uuid.UUID]:
+    """
+    Class rows taught in the evening copy: those their department marked evening (or weekend), and
+    postgraduate ones, i.e. rows taking a postgraduate unit.
+    """
+    out = {r.id for r in rows.values() if (r.mode or "regular") in EVENING_MODES}
+    for o in offerings:
+        if is_postgraduate_unit(o.unit_code):
+            out.update(m.class_row_id for g in o.groups for m in g.members)
+    return out
+
+
+def schedule_of(offering: UnitOffering, group: Group, evening: set[uuid.UUID]) -> str:
+    """
+    EVENING for a postgraduate unit, and for a class with any evening row in it: a unit shared by
+    undergraduate and postgraduate classes is taught in the evening (user's rule, 2026-12-19).
+    """
+    if is_postgraduate_unit(offering.unit_code) or any(m.class_row_id in evening for m in group.members):
+        return EVENING
+    return REGULAR
 
 
 def session_key(unit_code: str, group_label: str, index: int, tag: str = "") -> str:
@@ -211,7 +269,9 @@ def build_problem(
         db.scalars(select(UnitOffering).where(UnitOffering.term_id == term.id).order_by(UnitOffering.unit_code))
     )
     tags = offering_tags(term_offerings, {d.id: d.code for d in db.scalars(select(Department))})
-    in_lab = lab_groups(term_offerings, solver_rooms, largest)
+    hours = term_hours(term)
+    in_lab = lab_groups(term_offerings, solver_rooms, largest, hours.window(REGULAR))
+    evening = evening_rows(term_offerings, rows)
     for offering in term_offerings:
         lengths = offering.session_lengths()
         for group in offering.groups:
@@ -258,13 +318,19 @@ def build_problem(
                         previous=previous,
                         lecturer_id=lecturer,
                         lecturer_name=group.lecturer_name,
+                        schedule=schedule_of(offering, group, evening),
                     )
                 )
                 groups[key] = group
                 offerings[key] = offering
 
     problem = Problem(
-        rooms=solver_rooms, class_rows=solver_rows, sessions=sessions, department_capacity=capacity, weights=weights
+        rooms=solver_rooms,
+        class_rows=solver_rows,
+        sessions=sessions,
+        department_capacity=capacity,
+        weights=weights,
+        hours=hours,
     )
     return Built(problem=problem, groups=groups, offerings=offerings, rows=rows, rooms=rooms)
 

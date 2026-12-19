@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from app.solver.model import SLOTS, Problem, Session, covered, valid_start
+from app.solver.model import EVENING, Problem, Session, covered, valid_start
 
 
 @dataclass(frozen=True)
@@ -19,17 +19,37 @@ class Finding:
     message: str
 
 
+def reach(problem: Problem, sessions: list[Session] | set[str]) -> frozenset[int]:
+    """The hours these sessions (or schedules) may use between them."""
+    schedules = sessions if isinstance(sessions, set) else {s.schedule for s in sessions}
+    out: frozenset[int] = frozenset()
+    for schedule in schedules:
+        out |= problem.window(schedule)
+    return out
+
+
 def feasible_starts(s: Session, problem: Problem) -> list[int]:
-    """Starts that keep the session inside one teaching day and off its class rows' unavailable hours."""
+    """
+    Starts that keep the session inside one day and its schedule's hours (H6, H7: a regular class
+    Monday-Friday in the day's hours, an evening class weekday evenings and Saturday), and off its
+    class rows' unavailable hours. A pinned session stays where the Director put it.
+    """
     if s.pinned is not None:
         return [s.pinned.start] if valid_start(s.pinned.start, s.length) else []
+    window = problem.window(s.schedule)
     blocked: set[int] = set()
     rows = problem.rows_by_id()
     for row_id in s.class_row_ids:
         row = rows.get(row_id)
         if row is not None:
             blocked |= row.unavailable
-    return [p for p in range(SLOTS) if valid_start(p, s.length) and not blocked.intersection(covered(p, s.length))]
+    return [
+        p
+        for p in sorted(window)
+        if valid_start(p, s.length)
+        and window.issuperset(covered(p, s.length))
+        and not blocked.intersection(covered(p, s.length))
+    ]
 
 
 def suitable_rooms(s: Session, problem: Problem) -> list[str]:
@@ -41,10 +61,19 @@ def suitable_rooms(s: Session, problem: Problem) -> list[str]:
 def run(problem: Problem) -> list[Finding]:
     findings: list[Finding] = []
     rows = problem.rows_by_id()
+    # Each count below is against the hours its classes may use: a regular class row's week is
+    # Monday-Friday in the day's hours, an evening one's weekday evenings and Saturday.
+    row_schedules: dict[str, set[str]] = defaultdict(set)
+    for s in problem.sessions:
+        for row_id in s.class_row_ids:
+            row_schedules[row_id].add(s.schedule)
 
     for s in problem.sessions:
         if not feasible_starts(s, problem):
-            findings.append(Finding("H8", s.label, f"{s.label} ({s.length} h) has no free time left in the week."))
+            when = "weekday evenings and Saturday" if s.schedule == EVENING else "the weekday teaching hours"
+            findings.append(
+                Finding("H8", s.label, f"{s.label} ({s.length} h) has no free time left in {when} of the week.")
+            )
         if not suitable_rooms(s, problem):
             findings.append(
                 Finding(
@@ -81,7 +110,8 @@ def run(problem: Problem) -> list[Finding]:
         row_hours[row_id] += hours
     for row_id, hours in row_hours.items():
         row = rows.get(row_id)
-        free = SLOTS - len(row.unavailable) if row else SLOTS
+        week = reach(problem, row_schedules[row_id])
+        free = len(week - row.unavailable) if row else len(week)
         if hours > free:
             label = row.label if row else row_id
             findings.append(Finding("H2", label, f"{label} needs {hours} teaching hours; it has {free} free hours."))
@@ -92,11 +122,11 @@ def run(problem: Problem) -> list[Finding]:
         by_type[s.room_type].append(s)
     for room_type, sessions in by_type.items():
         for threshold in sorted({s.students for s in sessions}):
-            need = sum(s.length for s in sessions if s.students >= threshold)
+            sized = [s for s in sessions if s.students >= threshold]
+            need = sum(s.length for s in sized)
+            week = reach(problem, sized)
             have = sum(
-                SLOTS - len(r.unavailable)
-                for r in problem.rooms
-                if r.room_type == room_type and r.capacity >= threshold
+                len(week - r.unavailable) for r in problem.rooms if r.room_type == room_type and r.capacity >= threshold
             )
             if need > have:
                 findings.append(
@@ -111,34 +141,41 @@ def run(problem: Problem) -> list[Finding]:
 
     # H13: a lecturer's classes must fit in the teaching week.
     lecturer_hours: dict[str, int] = defaultdict(int)
+    lecturer_schedules: dict[str, set[str]] = defaultdict(set)
     names: dict[str, str] = {}
     for s in problem.sessions:
         if s.lecturer_id:
             lecturer_hours[s.lecturer_id] += s.length
+            lecturer_schedules[s.lecturer_id].add(s.schedule)
             names[s.lecturer_id] = s.lecturer_name or s.lecturer_id
     for lecturer, hours in lecturer_hours.items():
-        if hours > SLOTS:
+        week_hours = len(reach(problem, lecturer_schedules[lecturer]))
+        if hours > week_hours:
             findings.append(
                 Finding(
                     "H13",
                     names[lecturer],
-                    f"{names[lecturer]} is given {hours} teaching hours a week; the week has {SLOTS}.",
+                    f"{names[lecturer]} is given {hours} teaching hours a week; the week has {week_hours}.",
                 )
             )
 
     # H9: a department's teaching hours with no lecturer named must fit its lecturers x 60.
     dept_hours: dict[int, int] = defaultdict(int)
+    dept_schedules: dict[int, set[str]] = defaultdict(set)
     for s in problem.sessions:
         if not s.lecturer_id:
             dept_hours[s.department_id] += s.length
+            dept_schedules[s.department_id].add(s.schedule)
     for dept, hours in dept_hours.items():
+        week_hours = len(reach(problem, dept_schedules[dept]))
         cap = problem.department_capacity.get(dept)
-        if cap is not None and hours > cap * SLOTS:
+        if cap is not None and hours > cap * week_hours:
             findings.append(
                 Finding(
                     "H9",
                     f"department {dept}",
-                    f"Department {dept} teaches {hours} hours a week with {cap} lecturers (at most {cap * SLOTS}).",
+                    f"Department {dept} teaches {hours} hours a week with {cap} lecturers "
+                    f"(at most {cap * week_hours}).",
                 )
             )
     return findings

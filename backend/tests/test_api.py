@@ -202,7 +202,7 @@ def test_infeasible_run_is_explained(client, smarttt):
     rows = ok(client.get(f"/api/terms/{term_id}/class-rows"))
     bsc = next(r for r in rows if r["label"].startswith("BSC"))
     # Make BSC available only one hour a week; its two 3-hour units can't fit.
-    ok(client.patch(f"/api/class-rows/{bsc['id']}", json={"unavailable": list(range(59))}))
+    ok(client.patch(f"/api/class-rows/{bsc['id']}", json={"unavailable": list(range(89))}))
     run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 15}))
     assert run["status"] == "failed"
     assert run["failure"]["reasons"]

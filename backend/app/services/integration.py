@@ -22,6 +22,7 @@ from app.errors import ApiError
 from app.models import DraftSession, Publication, Room, Term, UnitOffering
 from app.services.problem import times
 from app.services.setup import compact
+from app.solver.model import DAYS
 
 
 def require_attendance_key(request: Request, settings: Annotated[Settings, Depends(get_settings)]) -> None:
@@ -67,7 +68,7 @@ def teaching_terms(db: Session) -> list[dict[str, Any]]:
 
 
 def _meeting_order(m: dict[str, str]) -> tuple[int, str]:
-    return ("MON", "TUE", "WED", "THU", "FRI").index(m["day_of_week"]), m["start_time"]
+    return DAYS.index(m["day_of_week"]), m["start_time"]
 
 
 def teaching_times(db: Session, term: Term) -> dict[str, Any]:

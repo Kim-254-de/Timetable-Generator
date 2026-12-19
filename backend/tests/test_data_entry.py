@@ -185,7 +185,7 @@ def test_director_enters_everything_and_downloads(client, smarttt, db):
 
     pdf = client.get(f"/api/drafts/{draft_id}/export.pdf?view=row")
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
-    word = client.get(f"/api/drafts/{draft_id}/export.docx?view=row")
+    word = client.get(f"/api/drafts/{draft_id}/export.docx?view=row&copy=regular")
     assert word.status_code == 200 and word.content.startswith(b"PK")
     assert "wordprocessingml" in word.headers["content-type"]
     excel = client.get(f"/api/drafts/{draft_id}/export.xlsx?view=room")
@@ -200,7 +200,7 @@ def test_director_enters_everything_and_downloads(client, smarttt, db):
     assert "Prepared by Dr. Alex Mutegi Rwanda, Director Examination & Timetabling" in text
     assert "To be used from Monday 21/09/2026" in text
     table = document.tables[1]  # tables[0] is the letterhead
-    assert len(table.columns) == 61
+    assert len(table.columns) == 61  # the regular copy: Monday-Friday x 07:00-19:00, and the label
     assert any("COSC 103" in c.text and "GR A" in c.text for row in table.rows for c in row.cells)
 
 

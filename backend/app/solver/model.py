@@ -1,8 +1,11 @@
 """
 The timetabling problem as the solver sees it: plain data, no database.
 
-The teaching week is Monday-Friday, 07:00-19:00 (H7): 5 days x 12 one-hour
-slots = 60 slots. Slot t is day t // 12, hour 7 + t % 12.
+The grid is Monday-Saturday, 07:00-22:00: 6 days x 15 one-hour slots = 90
+slots. Slot t is day t // 15, hour 7 + t % 15. Which of those hours a class
+may use is its schedule's (H7, set by the Director per term): a regular class
+Monday-Friday in the day's teaching hours; an evening class (postgraduate, or
+marked evening by its department) weekday evenings and Saturday.
 
 A *session* is one weekly meeting of a group (e.g. COSC 103 GR A, 2 hours).
 A group of a unit offering serves one or more class rows; an unsplit unit has
@@ -16,14 +19,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-DAYS = ("MON", "TUE", "WED", "THU", "FRI")
+DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT")
+WEEKDAYS = 5  # MON-FRI; SAT is day 5
+SATURDAY = 5
 FIRST_HOUR = 7
-HOURS_PER_DAY = 12
+LAST_HOUR = 22  # the latest any class may end
+HOURS_PER_DAY = LAST_HOUR - FIRST_HOUR
 SLOTS = len(DAYS) * HOURS_PER_DAY
+
+# A session's schedule: which copy of the timetable it is in, and the hours it may use.
+REGULAR = "regular"
+EVENING = "evening"
+SCHEDULES = (REGULAR, EVENING)
 
 
 def slot(day: int, hour: int) -> int:
-    """Slot index for day 0-4 and clock hour 7-18."""
+    """Slot index for day 0-5 (MON-SAT) and clock hour 7-21."""
     return day * HOURS_PER_DAY + (hour - FIRST_HOUR)
 
 
@@ -44,6 +55,38 @@ def valid_start(start: int, length: int) -> bool:
     if start < 0 or length < 1 or start + length > SLOTS:
         return False
     return slot_day(start) == slot_day(start + length - 1)
+
+
+@dataclass(frozen=True)
+class Hours:
+    """The Director's teaching hours for a term: [start, end) clock hours of each part of the week."""
+
+    day: tuple[int, int] = (7, 19)  # regular classes, Monday-Friday
+    evening: tuple[int, int] = (17, 21)  # evening classes, Monday-Friday
+    saturday: tuple[int, int] = (8, 17)  # evening classes, Saturday
+
+    def window(self, schedule: str) -> frozenset[int]:
+        """The slots a class of this schedule may use."""
+
+        def hours(days: range, span: tuple[int, int]) -> set[int]:
+            lo, hi = max(span[0], FIRST_HOUR), min(span[1], LAST_HOUR)
+            return {slot(d, h) for d in days for h in range(lo, hi)}
+
+        if schedule == EVENING:
+            return frozenset(hours(range(WEEKDAYS), self.evening) | hours(range(SATURDAY, SATURDAY + 1), self.saturday))
+        return frozenset(hours(range(WEEKDAYS), self.day))
+
+    def days(self, schedule: str) -> tuple[str, ...]:
+        return DAYS if schedule == EVENING else DAYS[:WEEKDAYS]
+
+    def span(self, schedule: str) -> tuple[int, int]:
+        """The first and last (exclusive) hour a printed copy of this schedule shows."""
+        if schedule == EVENING:
+            return min(self.evening[0], self.saturday[0]), max(self.evening[1], self.saturday[1])
+        return self.day
+
+    def as_dict(self) -> dict[str, list[int]]:
+        return {"day": list(self.day), "evening": list(self.evening), "saturday": list(self.saturday)}
 
 
 @dataclass(frozen=True)
@@ -87,6 +130,8 @@ class Session:
     # a session without one counts against its department's lecturers instead (H9).
     lecturer_id: str | None = None
     lecturer_name: str = ""  # for messages
+    # REGULAR or EVENING: the copy of the timetable it is in, and so the hours it may use (H7).
+    schedule: str = REGULAR
 
 
 @dataclass(frozen=True)
@@ -131,6 +176,11 @@ class Problem:
     # imported from Smart Attendance have none: they are not capped (H9 skipped), so the
     # timetable can be generated before every class has its lecturer.
     require_department_capacity: bool = False
+    # H7: the hours each schedule may use (the Director's, per term).
+    hours: Hours = field(default_factory=Hours)
+
+    def window(self, schedule: str) -> frozenset[int]:
+        return self.hours.window(schedule)
 
     def rooms_by_id(self) -> dict[str, Room]:
         return {r.id: r for r in self.rooms}

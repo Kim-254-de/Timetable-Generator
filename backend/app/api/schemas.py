@@ -7,7 +7,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 HHMM = r"^([01]\d|2[0-3]):00$"
-Day = Literal["MON", "TUE", "WED", "THU", "FRI"]
+Day = Literal["MON", "TUE", "WED", "THU", "FRI", "SAT"]
+
+
+# A clock hour of the teaching grid (07:00-22:00, see app.solver.model).
+TeachingHour = Annotated[int, Field(ge=7, le=22)]
 
 
 class _Strict(BaseModel):
@@ -31,7 +35,7 @@ class PasswordBody(_Strict):
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
 RoomType = Literal["lecture_hall", "lab", "seminar"]
-Slots = Annotated[list[Annotated[int, Field(ge=0, le=59)]], Field(max_length=60)]
+Slots = Annotated[list[Annotated[int, Field(ge=0, le=89)]], Field(max_length=90)]  # see app.solver.model
 AcademicYear = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4}/\d{4}$")]
 
 
@@ -49,6 +53,14 @@ class OpenTermBody(_Strict):
     prepared_by: Text | None = None
     prepared_by_title: Text | None = None
     default_session_length: Annotated[int, Field(ge=1, le=6)] | None = None
+    # Teaching hours (clock hours, the end exclusive): regular classes Monday-Friday, evening
+    # classes on weekday evenings and Saturday. Each start must be before its end.
+    day_start: TeachingHour | None = None
+    day_end: TeachingHour | None = None
+    evening_start: TeachingHour | None = None
+    evening_end: TeachingHour | None = None
+    saturday_start: TeachingHour | None = None
+    saturday_end: TeachingHour | None = None
     copy_from_term_id: uuid.UUID | None = None
 
 
@@ -63,6 +75,14 @@ class TermPatch(_Strict):
     prepared_by: Text | None = None
     prepared_by_title: Text | None = None
     default_session_length: Annotated[int, Field(ge=1, le=6)] | None = None
+    # Teaching hours (clock hours, the end exclusive): regular classes Monday-Friday, evening
+    # classes on weekday evenings and Saturday. Each start must be before its end.
+    day_start: TeachingHour | None = None
+    day_end: TeachingHour | None = None
+    evening_start: TeachingHour | None = None
+    evening_end: TeachingHour | None = None
+    saturday_start: TeachingHour | None = None
+    saturday_end: TeachingHour | None = None
 
 
 class RoomBody(_Strict):
