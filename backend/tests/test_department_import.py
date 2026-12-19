@@ -98,7 +98,8 @@ def test_import_creates_class_rows_units_and_groups_with_lecturers(client, teach
     assert changed["units"]["DCOMP"] == {"added": [], "changed": ["COSC 103"], "removed": ["COSC 110"]}
     units = offerings(client, term_id)
     assert set(units) == {"COSC 103"}
-    assert units["COSC 103"]["weekly_hours"] == 4 and units["COSC 103"]["session_length"] == 2
+    # Attendance's hours (4 h in 2 h classes here) don't count: every unit is the term's class length, 3 h once a week.
+    assert units["COSC 103"]["weekly_hours"] == 3 and units["COSC 103"]["session_length"] == 3
     assert [(g["label"], g["student_count"]) for g in units["COSC 103"]["groups"]] == [("", 120)]
 
 
@@ -150,7 +151,7 @@ def test_the_solver_never_puts_a_lecturer_in_two_classes_at_once(client, teachin
 def test_a_lecturer_given_more_than_the_week_is_named_before_solving(client, teaching):
     sign_in(client)
     term_id = new_term(client)
-    teaching.courses = [course(f"c{i}", "DCOMP", f"BSC.P{i}", 50) for i in range(4)]
+    teaching.courses = [course(f"c{i}", "DCOMP", f"BSC.P{i}", 50) for i in range(21)]
     units = [
         unit(
             f"u{i}",
@@ -160,14 +161,14 @@ def test_a_lecturer_given_more_than_the_week_is_named_before_solving(client, tea
             hours=16,
             length=4,
         )
-        for i in range(4)
+        for i in range(21)
     ]
     teaching.publish("DCOMP", "Computer Science", units)
     ok(client.post(f"/api/terms/{term_id}/departments/import"))
     run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
     assert run["status"] == "failed"
     reasons = run["failure"]["reasons"]
-    assert any(r["rule"] == "H13" and "Dr. Busy is given 64 teaching hours" in r["message"] for r in reasons)
+    assert any(r["rule"] == "H13" and "Dr. Busy is given 63 teaching hours" in r["message"] for r in reasons)
 
 
 def test_a_late_department_is_added_without_moving_published_classes(client, teaching, db):
@@ -478,7 +479,7 @@ def test_a_lecturer_named_later_reaches_the_published_timetable_without_moving_a
 
 def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, db):
     """
-    One lab (60 hours a week) and 16 COSC classes of 4 hours (64): the run doesn't fail; the classes with
+    One lab (60 hours a week) and 20 COSC classes of 3 hours (60): the run doesn't fail; the classes with
     practicals get the lab first, then those with a known size, and the rest go to lecture halls.
     """
     sign_in(client)
@@ -489,7 +490,7 @@ def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, d
             json={"rows": [{"code": "LAB 1", "building": "LAB", "capacity": "60", "room_type": "Lab"}]},
         )
     )
-    teaching.courses = [course(f"c{i}", "DCOMP", f"BSC.CS{i}", 0 if i >= 12 else 40) for i in range(16)]
+    teaching.courses = [course(f"c{i}", "DCOMP", f"BSC.CS{i}", 0 if i >= 16 else 40) for i in range(20)]
     units = [
         unit(
             f"u{i}",
@@ -499,7 +500,7 @@ def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, d
                 group(
                     f"g{i}",
                     "",
-                    [(f"c{i}", 0 if i >= 12 else 40)],
+                    [(f"c{i}", 0 if i >= 16 else 40)],
                     f"STF/{i}",
                     f"Lect Number{i}",
                     practical_hours=30 if i < 6 else 0,
@@ -508,7 +509,7 @@ def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, d
             hours=4,
             length=2,
         )
-        for i in range(16)
+        for i in range(20)
     ]
     teaching.publish("DCOMP", "Computer Science", units)
     ok(client.post(f"/api/terms/{term_id}/departments/import"))
@@ -523,5 +524,5 @@ def test_computing_classes_take_the_lab_while_its_hours_last(client, teaching, d
             if str(s.smarttt_room_id) == str(lab_id)
         }
     )
-    # 85% of 60 hours is 51: twelve 4-hour classes. The six with practicals, then six with a known size.
-    assert in_lab == [f"COSC{100 + i}" for i in range(12)]
+    # 75% of 60 hours is 45: fifteen 3-hour classes. The six with practicals, then nine with a known size.
+    assert in_lab == [f"COSC{100 + i}" for i in range(15)]

@@ -398,8 +398,10 @@ def _import_unit(
         "unit_code": u["code"],
         "unit_name": u["title"],
         "owning_department_id": dept.id,
-        "weekly_hours": int(u["weekly_hours"]),
-        "session_length": int(u["class_length"]),
+        # Teaching hours are the same for every unit, whatever its credit factor (user's rule,
+        # 2026-12-19): one class a week of the term's class length (3 hours by default).
+        "weekly_hours": term.default_session_length,
+        "session_length": term.default_session_length,
         "room_type": room_type,
         "source": "allocator",
         "allocator_ref": u["id"],

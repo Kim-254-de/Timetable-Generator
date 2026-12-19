@@ -147,3 +147,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **Why it matters:** draft grids may show COSC classes in lecture halls when the labs are full.
 - **Done when:** nothing further.
 
+### F-4 · Medium · Every imported unit is the term's class length, once a week
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** "Import published departments" sets each unit's weekly hours and session length to the term's "Class length" (3 h by default), not to what Attendance sent (which came from the credit factor: 2 h, or 4 h in 2 h classes). User's rule: teaching hours are the same for every unit. Also the labs' share for COSC classes is now 75% (85% left one lab too full to fit 3-hour classes into).
+- **Why it matters:** the Director must import again for units already imported to take 3 hours.
+- **Done when:** nothing further.
+
