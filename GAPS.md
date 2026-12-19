@@ -183,3 +183,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **What changed (Import published departments):** no endpoint or field changes. Attendance now sends a B.Ed group as one course per subject combination (`BED.GEOG/HIST`, sub-class `C`). A department listing the group by its letter only ("BACHELOR OF EDUCATION (SCIENCE) Y3S2 (C)") has its unit given to that letter's combination classes taking the unit's subject (MATH 242 to the combinations with MATH), its students shared evenly, so the same students aren't two classes. A unit naming no subject, or one none of the combinations takes, stays with the letter-only class (Arts and Science may use the same letter).
 - **Frontend:** the class rows list shows the combination classes; a letter-only class row may have no units.
 - **Done when:** nothing further.
+
+### F-9 · Low · A class may be in a group with 0 students
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/option-classes)
+- **What changed:** nothing in the Generator's code: Attendance may now send `members[].students: 0` (Attendance GAPS F-29), for an option class (B.A. Y4S2 (ENGL)) in its class's common unit. Import keeps it as a member with 0: the class is kept free while the group meets, and its students aren't counted in the room's size. Test: `test_a_class_with_0_students_in_a_group_is_kept_free_and_not_counted`.
+- **Frontend:** a group's member list may show a class with 0 students.
+- **Done when:** nothing further.
