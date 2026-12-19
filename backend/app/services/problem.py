@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.models import ClassRow, Department, Draft, Group, RunMode, Snapshot, Term, UnitOffering
 from app.solver.model import (
     DAYS,
+    SLOTS,
     Placement,
     Problem,
     Room,
@@ -36,16 +37,58 @@ from app.solver.model import (
 LAB_FIRST_PREFIXES = ("COSC",)
 
 
-def room_type_for(unit_code: str, own_type: str, students: int, largest: dict[str, int]) -> str:
+# Of the labs' free hours, what lab-first classes may take: the rest is slack, so the solver can
+# still fit the week together around the classes that must be in a lab.
+LAB_SHARE = 0.85
+
+
+def _lab_first(unit_code: str) -> bool:
+    return re.sub(r"[^A-Za-z0-9]", "", unit_code).upper().startswith(LAB_FIRST_PREFIXES)
+
+
+def room_type_for(unit_code: str, own_type: str, students: int, largest: dict[str, int], lab_first: bool = True) -> str:
     """
     The room type a group of this unit is placed in, given the largest active
     room of each type; the solver then picks the best-fitting free room.
+    `lab_first` False: the labs are taken by other classes (`lab_groups`), so it goes to its own type.
     """
-    if not re.sub(r"[^A-Za-z0-9]", "", unit_code).upper().startswith(LAB_FIRST_PREFIXES):
+    if not _lab_first(unit_code):
         return own_type
-    if largest.get("lab", 0) >= students:
+    if lab_first and largest.get("lab", 0) >= students:
         return "lab"
     return own_type if own_type != "lab" else "lecture_hall"
+
+
+def lab_groups(offerings: list[UnitOffering], rooms: list[Room], largest: dict[str, int]) -> set[uuid.UUID]:
+    """
+    The computing classes (COSC) that go to a lab, while the labs' hours last (user's decision,
+    2026-12-19): first those with practical hours, then those whose size is known, the most
+    practical hours first. The rest go to their unit's own room type (a lecture hall), so the
+    timetable can always be made, however many computing classes the departments publish.
+    Units whose own type is lab (not lab-first ones) keep the labs they need first.
+    """
+    supply = int(sum(SLOTS - len(r.unavailable) for r in rooms if r.room_type == "lab") * LAB_SHARE)
+    wanted: list[tuple[tuple[int, int, float, str, str], uuid.UUID, int]] = []
+    for o in offerings:
+        hours = sum(o.session_lengths())
+        for g in o.groups:
+            if not g.members:
+                continue
+            if not _lab_first(o.unit_code):
+                if o.room_type == "lab":
+                    supply -= hours
+                continue
+            if largest.get("lab", 0) < g.student_count:
+                continue
+            practical = float(g.practical_hours or 0)
+            rank = (0 if practical > 0 else 1, 0 if g.student_count > 0 else 1, -practical, o.unit_code, g.label)
+            wanted.append((rank, g.id, hours))
+    chosen: set[uuid.UUID] = set()
+    for _rank, group_id, hours in sorted(wanted, key=lambda w: w[0]):
+        if hours <= supply:
+            chosen.add(group_id)
+            supply -= hours
+    return chosen
 
 
 def session_key(unit_code: str, group_label: str, index: int, tag: str = "") -> str:
@@ -168,6 +211,7 @@ def build_problem(
         db.scalars(select(UnitOffering).where(UnitOffering.term_id == term.id).order_by(UnitOffering.unit_code))
     )
     tags = offering_tags(term_offerings, {d.id: d.code for d in db.scalars(select(Department))})
+    in_lab = lab_groups(term_offerings, solver_rooms, largest)
     for offering in term_offerings:
         lengths = offering.session_lengths()
         for group in offering.groups:
@@ -207,7 +251,9 @@ def build_problem(
                         class_row_ids=tuple(str(m.class_row_id) for m in group.members),
                         students=group.student_count,
                         length=length,
-                        room_type=room_type_for(offering.unit_code, offering.room_type, group.student_count, largest),
+                        room_type=room_type_for(
+                            offering.unit_code, offering.room_type, group.student_count, largest, group.id in in_lab
+                        ),
                         pinned=pinned,
                         previous=previous,
                         lecturer_id=lecturer,
