@@ -39,7 +39,7 @@ MODE_DEFAULTS: dict[RunMode, dict[str, int]] = {
 
 
 # A job may run this long past the solver's own limit (room phase, writing the draft).
-JOB_GRACE_SECONDS = 3600
+JOB_GRACE_SECONDS = 900
 # A queued run no worker has picked up within this long was lost (e.g. Redis restarted).
 QUEUE_WAIT = timedelta(hours=1)
 
