@@ -299,3 +299,55 @@ def test_a_failed_room_stage_names_the_class_the_room_type_and_the_time():
     problem = _problem(sessions, rooms=[_room("LAB 1", cap=60, kind="lab")])
     stuck = cpsat.unroomable(problem, {"A": 0, "B": 1})
     assert [r["message"] for r in stuck] == ["No lab free for B (30 students) on MON 08:00-11:00 for all its hours."]
+
+
+def test_a_big_term_solved_in_parts_keeps_every_hard_rule():
+    # 12 class rows of 4 sessions each, some shared by two rows, one lecturer across rows; parts of 10.
+    sessions = []
+    for r in range(12):
+        for i in range(4):
+            sessions.append(
+                _session(
+                    f"R{r}-{i}",
+                    (f"R{r}",),
+                    length=2,
+                    students=40 + 10 * r,
+                    lecturer_id="L1" if i == 0 and r < 6 else None,
+                )
+            )
+    sessions += [_session(f"SH{r}", (f"R{r}", f"R{r + 1}"), length=2, students=90) for r in range(0, 12, 2)]
+    rooms = [_room("A", 100), _room("B", 150), _room("D", 150), _room("E", 100), _room("C", 60)]
+    problem = _problem(sessions, rooms=rooms, rows=tuple(f"R{r}" for r in range(12)), capacity={1: 50})
+    result = cpsat.solve(problem, time_limit_s=60, workers=2, part_size=10)
+    assert result.status in ("OPTIMAL", "FEASIBLE"), result.failure
+    assert len(result.placements) == len(sessions)
+    assert check(problem, result.placements) == []
+
+
+def test_parts_keep_a_class_rows_sessions_together_and_put_the_biggest_first():
+    sessions = [_session(f"S{r}-{i}", (f"R{r}",), students=30 + r) for r in range(6) for i in range(3)]
+    sessions.append(_session("BIG", ("R2",), students=500))
+    units = cpsat.build_units(_problem(sessions, rows=tuple(f"R{r}" for r in range(6))))
+    parts = cpsat.plan_parts(units, 6)
+    assert sum(len(p) for p in parts) == len(units)
+    assert parts[0][0].label == "BIG"
+    for part in parts:
+        rows = {r for u in part for r in u.row_ids}
+        assert len(rows) <= 2  # whole rows, not scattered sessions
+
+
+def test_a_part_that_cannot_be_placed_is_named():
+    # Counts pass, but one lecturer is pinned to two classes at the same hour.
+    at = Placement(start=slot(1, 9), room_id="A")
+    sessions = [
+        _session("P1", ("R1",), lecturer_id="L", pinned=at),
+        _session("P2", ("R2",), lecturer_id="L", pinned=Placement(start=slot(1, 9), room_id="B")),
+    ]
+    sessions += [_session(f"F{i}", (f"R{3 + i % 4}",)) for i in range(16)]
+    rooms = [_room("A", 100), _room("B", 100), _room("C", 100)]
+    problem = _problem(sessions, rooms=rooms, rows=tuple(f"R{r}" for r in range(1, 7)))
+    assert precheck.run(problem) == []
+    result = cpsat.solve(problem, time_limit_s=30, workers=1, part_size=4)
+    assert not result.placements
+    assert result.failure is not None and result.failure["stage"] == "time"
+    assert "couldn't be placed" in result.failure["reasons"][0]["message"]

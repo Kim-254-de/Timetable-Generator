@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     max_time_limit_seconds: int = 3600
     default_time_limit_seconds: int = 600
     solver_workers: int = Field(default=8, ge=1, le=64)
+    # A term of more than 1.5 times this many sessions is solved in parts of about this many, so the
+    # solver fits a small worker's memory (KENET's 4 GB vm-solver); 0 solves every term whole.
+    solver_part_sessions: int = Field(default=600, ge=0)
 
     # SMARTTT, the only system the Generator talks to.
     smarttt_base_url: str = "http://localhost:8000"

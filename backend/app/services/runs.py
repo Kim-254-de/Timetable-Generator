@@ -329,8 +329,13 @@ def _solve(db: Session, run: Run) -> None:
         run.progress = {**info, "sessions": len(built.problem.sessions)}
         db.commit()
 
+    settings = get_settings()
     result = cpsat.solve(
-        built.problem, time_limit_s=run.time_limit_s, workers=get_settings().solver_workers, on_progress=progress
+        built.problem,
+        time_limit_s=run.time_limit_s,
+        workers=settings.solver_workers,
+        on_progress=progress,
+        part_size=settings.solver_part_sessions,
     )
     run.solve_seconds = result.solve_seconds
     run.finished_at = utcnow()

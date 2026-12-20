@@ -132,14 +132,21 @@ class _Progress(cp_model.CpSolverSolutionCallback):
 class _Phase1:
     model: cp_model.CpModel
     units: list[TimeUnit]
-    b: dict[int, dict[int, cp_model.IntVar]]
+    # Per unit, its starts' literals; a unit fixed by an earlier part of a chunked solve has its one
+    # start as the constant 1, so every rule and preference counts it without a variable.
+    b: dict[int, dict[int, Expr]]
     families: dict[str, cp_model.IntVar]
     # Per class row and slot: the terms whose sum is 1 when the row is in class then.
     row_occupancy: dict[str, list[list[Expr]]] = field(default_factory=dict)
 
 
-def _cover(m: _Phase1, unit: TimeUnit, t: int) -> list[cp_model.IntVar]:
+def _cover(m: _Phase1, unit: TimeUnit, t: int) -> list[Expr]:
     return [var for p, var in m.b[unit.id].items() if p <= t < p + unit.length]
+
+
+def _free(terms: Sequence[Expr]) -> bool:
+    """Whether any of these terms is a variable (not all of them fixed)."""
+    return any(not isinstance(v, int) for v in terms)
 
 
 def _room_thresholds(problem: Problem, room_type: str, sessions: list[Session]) -> list[int]:
@@ -154,11 +161,22 @@ def _room_thresholds(problem: Problem, room_type: str, sessions: list[Session]) 
     return sorted(bands)
 
 
-def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool, room_slack: float = 0.0) -> _Phase1:
+def _build_phase1(
+    problem: Problem,
+    units: list[TimeUnit],
+    with_families: bool,
+    room_slack: float = 0.0,
+    fixed: dict[int, int] | None = None,
+) -> _Phase1:
+    """`fixed`: units already placed (unit id -> start), counted as they are; the rest are solved."""
     model = cp_model.CpModel()
     m = _Phase1(model=model, units=units, b={}, families={})
+    fixed = fixed or {}
 
     for u in units:
+        if u.id in fixed:
+            m.b[u.id] = {fixed[u.id]: 1}
+            continue
         m.b[u.id] = {p: model.new_bool_var(f"b{u.id}_{p}") for p in u.starts}
         model.add_exactly_one(m.b[u.id].values())
         previous = u.sessions[0].previous
@@ -174,7 +192,7 @@ def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool, 
         return [lit]
 
     def limit(terms: Sequence[Expr], bound: int, name: str) -> None:
-        if not terms:
+        if not terms or not _free(terms):
             return
         ct = model.add(sum(terms) <= bound)
         lits = family(name)
@@ -210,6 +228,9 @@ def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool, 
                     own = [v for u in offering_units if u.sessions[0].group_id == group for v in _cover(m, u, t)]
                     if len(own) > 1:
                         limit(own, 1, f"H2|{label}")
+                if any(isinstance(v, int) for v in covering):
+                    occupancy[t].append(1)  # a group placed earlier meets then
+                    continue
                 busy = model.new_bool_var("")
                 for v in covering:
                     model.add_implication(v, busy)
@@ -272,19 +293,24 @@ def _build_phase1(problem: Problem, units: list[TimeUnit], with_families: bool, 
                 limit(terms, 1, f"H13|{lecturer}")
 
     if not with_families:
-        _phase1_objective(problem, m, by_row, by_dept)
+        _phase1_objective(problem, m, by_row, by_dept, set(fixed))
     return m
 
 
 def _phase1_objective(
-    problem: Problem, m: _Phase1, by_row: dict[str, list[TimeUnit]], by_dept: dict[int, list[tuple[TimeUnit, Session]]]
+    problem: Problem,
+    m: _Phase1,
+    by_row: dict[str, list[TimeUnit]],
+    by_dept: dict[int, list[tuple[TimeUnit, Session]]],
+    fixed: set[int] | None = None,
 ) -> None:
     w = problem.weights
     model = m.model
     cost: list[Expr] = []
+    fixed = fixed or set()
 
     for row_id, row_units in by_row.items():
-        if sum(u.length for u in row_units) < 2:
+        if sum(u.length for u in row_units) < 2 or all(u.id in fixed for u in row_units):
             continue
         occupancy = m.row_occupancy[row_id]
         for d in range(len(DAYS)):
@@ -309,6 +335,8 @@ def _phase1_objective(
         for u in m.units:
             by_group[u.sessions[0].group_id].append(u)
         for group_units in by_group.values():
+            if all(u.id in fixed for u in group_units):
+                continue
             for i, a in enumerate(group_units):
                 for b_unit in group_units[i + 1 :]:
                     for d in range(len(DAYS)):
@@ -320,6 +348,8 @@ def _phase1_objective(
                             cost.append(w.same_day * both)
 
     for u in m.units:
+        if u.id in fixed:
+            continue
         for p, var in m.b[u.id].items():
             # S4 is about the regular day; evening classes are meant to be in the evening.
             edge = (
@@ -337,6 +367,8 @@ def _phase1_objective(
 
     if w.department_peak:
         for members in by_dept.values():
+            if all(u.id in fixed for u, _s in members):
+                continue
             peak = model.new_int_var(0, len(members), "")
             for t in range(SLOTS):
                 terms = [v for u, _s in members for v in _cover(m, u, t)]
@@ -401,9 +433,14 @@ def solve_times(
     workers: int,
     on_progress: Progress | None,
     room_slack: float = 0.0,
+    fixed: dict[int, int] | None = None,
 ) -> tuple[str, dict[int, int], float | None]:
-    """Phase 1, given `share` of the time left before `deadline` (time.monotonic()) once the model is built."""
-    m = _build_phase1(problem, units, with_families=False, room_slack=room_slack)
+    """
+    Phase 1, given `share` of the time left before `deadline` (time.monotonic()) once the model is
+    built. `fixed`: units of `units` already placed, kept where they are.
+    """
+    fixed = fixed or {}
+    m = _build_phase1(problem, units, with_families=False, room_slack=room_slack, fixed=fixed)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = max(5.0, (deadline - time.monotonic()) * share)
     solver.parameters.num_workers = workers
@@ -412,8 +449,135 @@ def solve_times(
     name = STATUS.get(status, "UNKNOWN")
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return name, {}, None
-    starts = {u.id: next(p for p, v in m.b[u.id].items() if solver.value(v)) for u in units}
+    starts = {
+        u.id: fixed[u.id] if u.id in fixed else next(p for p, v in m.b[u.id].items() if solver.value(v)) for u in units
+    }
     return name, starts, solver.objective_value
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 in parts, for a big term
+# ---------------------------------------------------------------------------
+
+# A part may grow to this many times the part size when a stuck part is solved again with the one before it.
+MAX_MERGE = 2
+
+
+def plan_parts(units: list[TimeUnit], size: int) -> list[list[TimeUnit]]:
+    """
+    The term's sessions in parts of about `size`, hardest first. Classes that share students (a unit
+    taken by several class rows ties them) stay in one part when they fit, so each class's week is
+    planned together; the parts with the biggest classes come first, while every big room is free.
+    A part bigger than `size` is cut, its biggest classes first.
+    """
+    parent: dict[str, str] = {}
+
+    def root(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for u in units:
+        rows = sorted(u.row_ids)
+        for r in rows[1:]:
+            parent[root(r)] = root(rows[0])
+    groups: dict[str, list[TimeUnit]] = defaultdict(list)
+    for u in units:
+        groups[root(min(u.row_ids)) if u.row_ids else f"unit {u.id}"].append(u)
+
+    def hardest(u: TimeUnit) -> tuple[int, int, int]:
+        return (-max(s.students for s in u.sessions), len(u.starts), -u.length)
+
+    ordered = sorted(groups.values(), key=lambda g: (min(hardest(u) for u in g), -len(g)))
+    parts: list[list[TimeUnit]] = []
+    current: list[TimeUnit] = []
+    for group in ordered:
+        group = sorted(group, key=hardest)
+        if len(current) + len(group) <= size:
+            current += group
+            continue
+        if current:
+            parts.append(current)
+            current = []
+        while len(group) > size:
+            parts.append(group[:size])
+            group = group[size:]
+        current = group
+    if current:
+        parts.append(current)
+    return parts
+
+
+def solve_times_in_parts(
+    problem: Problem,
+    units: list[TimeUnit],
+    deadline: float,
+    share: float,
+    workers: int,
+    on_progress: Progress | None,
+    room_slack: float,
+    size: int,
+) -> tuple[str, dict[int, int], list[dict[str, str]]]:
+    """
+    Phase 1 a part at a time (`plan_parts`): each part is solved around the parts before it, which
+    stay where they were put, so the model stays small enough for a solver with little memory. When
+    a part can't be placed, it is solved again together with the part before it. Gives the status,
+    every unit's start (empty when a part couldn't be placed), and the reasons when it couldn't.
+    """
+    parts = plan_parts(units, size)
+    placed: dict[int, int] = {}
+    by_id = {u.id: u for u in units}
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        left = sum(len(p) for p in parts[i:])
+        budget = max(20.0, (deadline - time.monotonic()) * share * len(part) / left)
+        tagged = (
+            None
+            if on_progress is None
+            else (
+                lambda info, n=i + 1: on_progress(
+                    {**info, "phase": f"time {n}/{len(parts)}", "part": n, "parts": len(parts)}
+                )
+            )
+        )
+        in_model = [by_id[k] for k in placed] + part
+        logger.info("Times, part %d of %d: %d sessions, %d placed before", i + 1, len(parts), len(part), len(placed))
+        status, found, _objective = solve_times(
+            problem, in_model, time.monotonic() + budget, 1.0, workers, tagged, room_slack, fixed=placed
+        )
+        if found:
+            placed = found
+            i += 1
+            continue
+        if i > 0 and len(parts[i - 1]) + len(part) <= MAX_MERGE * size:
+            # Stuck around the part before it: free that part and solve the two together.
+            logger.info("Part %d couldn't be placed; solving it again with part %d", i + 1, i)
+            for u in parts[i - 1]:
+                placed.pop(u.id, None)
+            parts[i - 1 : i + 1] = [parts[i - 1] + part]
+            i -= 1
+            continue
+        examples = ", ".join(u.label for u in part[:5])
+        why = (
+            "they can't all be placed around the classes placed before them"
+            if status == "INFEASIBLE"
+            else "no way to place them was found in the time limit; try a longer run"
+        )
+        return (
+            status,
+            {},
+            [
+                {
+                    "rule": "?",
+                    "entity": "timetable",
+                    "message": f"The timetable is made in {len(parts)} parts; part {i + 1} ({len(part)} classes, "
+                    f"e.g. {examples}) couldn't be placed: {why}.",
+                }
+            ],
+        )
+    return "FEASIBLE", placed, []
 
 
 # ---------------------------------------------------------------------------
@@ -569,11 +733,17 @@ def solve_rooms(
 
 
 def solve(
-    problem: Problem, time_limit_s: float = 600, workers: int = 8, on_progress: Progress | None = None
+    problem: Problem,
+    time_limit_s: float = 600,
+    workers: int = 8,
+    on_progress: Progress | None = None,
+    part_size: int = 0,
 ) -> Solution:
     """
     The best timetable found within the time limit, or a failure that says
     why there is none. A returned timetable always passes validate.check.
+    `part_size`: a term of more than 1.5 times this many sessions has its times found in parts of
+    about this many (`solve_times_in_parts`), so its model fits a small solver's memory; 0 never.
     """
     started = time.monotonic()
     findings = precheck.run(problem)
@@ -617,13 +787,19 @@ def solve(
         if attempt:
             deadline = max(deadline, time.monotonic() + max(60.0, time_limit_s * 0.25))
             logger.info("Rooms couldn't be given; finding the times again with %d%% of rooms kept free", slack * 100)
-        status, unit_starts, _objective = solve_times(problem, units, deadline, 0.85, workers, on_progress, slack)
+        part_reasons: list[dict[str, str]] = []
+        if part_size and len(units) > part_size * 1.5:
+            status, unit_starts, part_reasons = solve_times_in_parts(
+                problem, units, deadline, 0.85, workers, on_progress, slack, part_size
+            )
+        else:
+            status, unit_starts, _objective = solve_times(problem, units, deadline, 0.85, workers, on_progress, slack)
         if not unit_starts:
             if attempt:
                 break  # the slack is too much for this term: report the rooms, not the times
             reasons = (
-                explain_infeasible(problem, units, min(120.0, time_limit_s))
-                if status == "INFEASIBLE"
+                part_reasons or explain_infeasible(problem, units, min(120.0, time_limit_s))
+                if part_reasons or status == "INFEASIBLE"
                 else [
                     {
                         "rule": "?",
