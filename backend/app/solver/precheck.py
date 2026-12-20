@@ -6,10 +6,11 @@ week has 60") instead of a bare INFEASIBLE.
 
 from __future__ import annotations
 
+import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 
-from app.solver.model import EVENING, SATURDAYS, WEEKNIGHTS, Problem, Session, covered, valid_start
+from app.solver.model import EVENING, REGULAR, SATURDAYS, WEEKNIGHTS, Problem, Session, covered, valid_start
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,24 @@ def reach(problem: Problem, sessions: list[Session] | set[tuple[str, str]]) -> f
     for schedule, part in kinds:
         out |= problem.window(schedule, part)
     return out
+
+
+def _hours_of(problem: Problem, kinds: set[tuple[str, str]]) -> str:
+    """'the weekday teaching hours (07:00-19:00)', or several joined: the hours these kinds of class may use."""
+    h = problem.hours
+    names = {
+        (REGULAR, ""): f"the weekday teaching hours ({h.day[0]:02d}:00-{h.day[1]:02d}:00)",
+        (EVENING, WEEKNIGHTS): f"weekday evenings ({h.evening[0]:02d}:00-{h.evening[1]:02d}:00)",
+        (EVENING, SATURDAYS): f"Saturday ({h.saturday[0]:02d}:00-{h.saturday[1]:02d}:00)",
+    }
+    parts: list[str] = []
+    for schedule, part in sorted(kinds, key=lambda k: (k[0] != REGULAR, k)):
+        if (schedule, part) == (EVENING, ""):
+            parts += [names[(EVENING, WEEKNIGHTS)], names[(EVENING, SATURDAYS)]]
+        else:
+            parts.append(names.get((schedule, part), f"{schedule} hours"))
+    unique = list(dict.fromkeys(parts))
+    return unique[0] if len(unique) == 1 else ", ".join(unique[:-1]) + " and " + unique[-1]
 
 
 def hours_in_words(problem: Problem, s: Session) -> str:
@@ -132,20 +151,31 @@ def run(problem: Problem) -> list[Finding]:
     by_type: dict[str, list[Session]] = defaultdict(list)
     for s in problem.sessions:
         by_type[s.room_type].append(s)
+    # Checked for every combination of the term's hours (the day, weekday evenings, Saturday): day
+    # classes can only use the day's room-hours, however many the evenings leave free.
     for room_type, sessions in by_type.items():
+        kinds = sorted({(s.schedule, s.part) for s in sessions})
+        combos = [c for n in range(1, len(kinds) + 1) for c in itertools.combinations(kinds, n)]
         for threshold in sorted({s.students for s in sessions}):
             sized = [s for s in sessions if s.students >= threshold]
-            need = sum(s.length for s in sized)
-            week = reach(problem, sized)
-            have = sum(
-                len(week - r.unavailable) for r in problem.rooms if r.room_type == room_type and r.capacity >= threshold
-            )
-            if need > have:
+            rooms = [r for r in problem.rooms if r.room_type == room_type and r.capacity >= threshold]
+            short = None
+            for combo in combos:
+                week = reach(problem, set(combo))
+                inside = [s for s in sized if problem.window_of(s) <= week]
+                need = sum(s.length for s in inside)
+                have = sum(len(week - r.unavailable) for r in rooms)
+                if need > have and (short is None or need - have > short[0] - short[1]):
+                    short = (need, have, combo)
+            if short is not None:
+                need, have, combo = short
+                kind = room_type.replace("_", " ")
+                when = f" in {_hours_of(problem, set(combo))}"
                 findings.append(
                     Finding(
                         "H1",
                         f"{room_type} >= {threshold}",
-                        f"Classes of {threshold}+ students need {need} {room_type.replace('_', ' ')}-hours; "
+                        f"Classes of {threshold}+ students need {need} {kind}-hours{when}; "
                         f"rooms that size offer {have}.",
                     )
                 )

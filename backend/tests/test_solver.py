@@ -5,6 +5,7 @@ import itertools
 from app.solver import cpsat, precheck
 from app.solver.groups import RowDemand, group_labels, propose
 from app.solver.model import (
+    EVENING,
     SLOTS,
     ClassRow,
     Placement,
@@ -180,6 +181,23 @@ def test_precheck_names_the_overloaded_class_row():
 def test_precheck_reports_missing_room_size():
     result = cpsat.solve(_problem([_session("HUGE", ("R1",), students=900)]), time_limit_s=5, workers=1)
     assert result.failure["reasons"][0]["rule"] == "H3"
+
+
+def test_precheck_counts_day_classes_against_the_day_hours_only():
+    # One room: 60 day hours, 79 in the whole week (evenings from 17:00 and Saturday). 63 hours of
+    # day classes fit the week but not the day, which is the only part of it they may use.
+    sessions = [_session(f"D{i}", (f"R{i % 3}",), length=3) for i in range(21)]
+    problem = _problem(sessions, rooms=[_room("ONLY", 100)], rows=("R0", "R1", "R2"))
+    findings = [f for f in precheck.run(problem) if f.rule == "H1"]
+    assert findings and "in the weekday teaching hours (07:00-19:00)" in findings[0].message
+    assert "need 63" in findings[0].message and "offer 60" in findings[0].message
+
+
+def test_precheck_lets_day_classes_fit_when_evening_classes_use_the_evening():
+    sessions = [_session(f"D{i}", (f"R{i % 3}",), length=3) for i in range(20)]  # 60 day hours
+    sessions += [_session(f"E{i}", ("R3",), length=3, schedule=EVENING) for i in range(6)]  # 18 of the 19 left
+    problem = _problem(sessions, rooms=[_room("ONLY", 100)], rows=("R0", "R1", "R2", "R3"))
+    assert [f for f in precheck.run(problem) if f.rule == "H1"] == []
 
 
 def test_solver_infeasibility_is_explained():
