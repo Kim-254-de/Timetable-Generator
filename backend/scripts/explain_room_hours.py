@@ -86,7 +86,8 @@ def main() -> int:
     problem = built.problem
     print(f"Run {run.id}  {run.mode}  {run.status}  created {run.created_at:%Y-%m-%d %H:%M}  snapshot {snapshot.id}")
     print(
-        f"Sessions in the problem: {len(problem.sessions)} ({sum(s.length for s in problem.sessions)} h, all room types)"
+        f"Sessions in the problem: {len(problem.sessions)} "
+        f"({sum(s.length for s in problem.sessions)} h, all room types)"
     )
 
     rt = args.room_type
@@ -122,10 +123,12 @@ def main() -> int:
     eve_need = need - day_need
     print("\n== Need against supply, per copy")
     print(
-        f"  regular (day): need {day_need} h, have {day_have} h  -> {'SHORT ' + str(day_need - day_have) if day_need > day_have else 'fits'}"
+        f"  regular (day): need {day_need} h, have {day_have} h  -> "
+        f"{'SHORT ' + str(day_need - day_have) if day_need > day_have else 'fits'}"
     )
     print(
-        f"  evening/Sat:   need {eve_need} h, have {eve_have} h  -> {'SHORT ' + str(eve_need - eve_have) if eve_need > eve_have else 'fits'}"
+        f"  evening/Sat:   need {eve_need} h, have {eve_have} h  -> "
+        f"{'SHORT ' + str(eve_need - eve_have) if eve_need > eve_have else 'fits'}"
     )
 
     depts = {d["id"]: d.get("name") or d.get("code") or str(d["id"]) for d in snapshot.data.get("departments", [])}
