@@ -511,11 +511,11 @@ function GroupsEditor({ offering, rows, termId, onClose }: { offering: Offering;
                   <input type="checkbox" checked={Boolean(member)} onChange={(e) => setDraft({
                     ...draft,
                     members: e.target.checked
-                      ? [...draft.members, { class_row_id: r.id, label: r.label, students: r.student_count ?? 1 }]
+                      ? [...draft.members, { class_row_id: r.id, label: r.label, students: r.student_count ?? 0 }]
                       : draft.members.filter((m) => m.class_row_id !== r.id),
                   })} />
                   <span className="flex-1">{r.label}</span>
-                  {member && <input type="number" min={1} value={member.students} aria-label={`Students from ${r.label}`}
+                  {member && <input type="number" min={0} value={member.students} aria-label={`Students from ${r.label}`}
                     onChange={(e) => setDraft({ ...draft, members: draft.members.map((m) => m.class_row_id === r.id ? { ...m, students: Number(e.target.value) } : m) })}
                     className="w-20 rounded-md border border-line px-2 py-1" />}
                 </label>

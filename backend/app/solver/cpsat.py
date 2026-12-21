@@ -9,9 +9,7 @@ Phase 1 - time. Each session picks one start among its feasible starts
 starts that cover t. Hard rules:
   H2  per class row and slot, at most one class (a row split across
       groups of one unit counts once, whichever of its groups meet then);
-  H1/H3/H4 per room type, size threshold and slot, the sessions needing a
-      room at least that big fit in the rooms at least that big that are
-      free then (a nested Hall condition, so phase 2 can seat them);
+  H1 per room type and slot, no more classes than rooms available;
   H9  per department and slot, its classes with no lecturer named <= its lecturers;
   H13 per lecturer and slot, at most one class;
   H6/H7/H8/H10 by the start domains.
@@ -22,8 +20,8 @@ that is free; no two overlapping sessions share a room. S6, S7 and S8 are
 the objective. Solves in seconds.
 
 When phase 1 is infeasible, it is solved again with one assumption literal
-per constraint family (each class row, each room size band, each
-department, each lecturer) to name the rules that cannot all hold.
+per constraint family (each class row, each room type, each department, each
+lecturer) to name the rules that cannot all hold.
 """
 
 from __future__ import annotations
@@ -149,18 +147,6 @@ def _free(terms: Sequence[Expr]) -> bool:
     return any(not isinstance(v, int) for v in terms)
 
 
-def _room_thresholds(problem: Problem, room_type: str, sessions: list[Session]) -> list[int]:
-    """
-    Size bands worth checking: supply only changes at room capacities, so
-    demand(>= c) <= supply(>= c) for all c holds when it holds at 1 and just
-    above every capacity.
-    """
-    biggest = max(s.students for s in sessions)
-    capacities = sorted({r.capacity for r in problem.rooms if r.room_type == room_type})
-    bands = {1} | {c + 1 for c in capacities if c + 1 <= biggest}
-    return sorted(bands)
-
-
 def _build_phase1(
     problem: Problem,
     units: list[TimeUnit],
@@ -241,26 +227,22 @@ def _build_phase1(
             if len(occupancy[t]) > 1:
                 limit(occupancy[t], 1, f"H2|{label}")
 
-    # H1/H3/H4: enough rooms of each type and size band in every hour.
+    # H1: enough rooms of each type in every hour; enrollment does not constrain room assignment.
     by_type: dict[str, list[tuple[TimeUnit, Session]]] = defaultdict(list)
     for u in units:
         for s in u.sessions:
             by_type[s.room_type].append((u, s))
     for room_type, members in by_type.items():
-        for c in _room_thresholds(problem, room_type, [s for _u, s in members]):
-            needing = [(u, s) for u, s in members if s.students >= c]
-            if not needing:
-                continue
-            rooms = [r for r in problem.rooms if r.room_type == room_type and r.capacity >= c]
-            for t in range(SLOTS):
-                supply = sum(1 for r in rooms if t not in r.unavailable)
-                # Slack (a retry after the rooms couldn't be given): keep some rooms free every hour, so a
-                # class of several hours can keep one room throughout. A lone room is never held back.
-                if room_slack and supply >= 2:
-                    supply = max(1, supply - math.ceil(supply * room_slack))
-                terms = [v for u, _s in needing for v in _cover(m, u, t)]
-                if len(terms) > supply:
-                    limit(terms, supply, f"H1|{room_type}|{c}")
+        rooms = [r for r in problem.rooms if r.room_type == room_type]
+        for t in range(SLOTS):
+            supply = sum(1 for r in rooms if t not in r.unavailable)
+            # Slack (a retry after the rooms couldn't be given): keep some rooms free every hour, so a
+            # class of several hours can keep one room throughout. A lone room is never held back.
+            if room_slack and supply >= 2:
+                supply = max(1, supply - math.ceil(supply * room_slack))
+            terms = [v for u, _s in members for v in _cover(m, u, t)]
+            if len(terms) > supply:
+                limit(terms, supply, f"H1|{room_type}")
 
     # H9: a department runs at most as many classes at once as it has lecturers.
     # Classes whose lecturer is named are kept apart by H13 instead.
@@ -384,11 +366,10 @@ def _family_message(name: str, problem: Problem) -> dict[str, str]:
     if rule == "H2":
         return {"rule": "H2", "entity": rest[0], "message": f"{rest[0]}'s classes cannot all fit without clashing."}
     if rule == "H1":
-        room_type, size = rest
         return {
             "rule": "H1",
-            "entity": f"{room_type} >= {size}",
-            "message": f"Not enough {room_type.replace('_', ' ')}s seating {size}+ at the hours needed.",
+            "entity": rest[0],
+            "message": f"Not enough {rest[0].replace('_', ' ')}s available at the hours needed.",
         }
     if rule == "H9":
         cap = problem.department_capacity.get(int(rest[0]))
@@ -465,9 +446,9 @@ MAX_MERGE = 2
 
 def plan_parts(units: list[TimeUnit], size: int) -> list[list[TimeUnit]]:
     """
-    The term's sessions in parts of about `size`, hardest first. Classes that share students (a unit
-    taken by several class rows ties them) stay in one part when they fit, so each class's week is
-    planned together; the parts with the biggest classes come first, while every big room is free.
+    The term's sessions in parts of about `size`, hardest first. Classes that share class rows stay
+    in one part when they fit, so each class's week is planned together; the parts with the broadest
+    audiences come first.
     A part bigger than `size` is cut, its biggest classes first.
     """
     parent: dict[str, str] = {}
@@ -487,7 +468,7 @@ def plan_parts(units: list[TimeUnit], size: int) -> list[list[TimeUnit]]:
         groups[root(min(u.row_ids)) if u.row_ids else f"unit {u.id}"].append(u)
 
     def hardest(u: TimeUnit) -> tuple[int, int, int]:
-        return (-max(s.students for s in u.sessions), len(u.starts), -u.length)
+        return (-max(s.audience_count for s in u.sessions), len(u.starts), -u.length)
 
     ordered = sorted(groups.values(), key=lambda g: (min(hardest(u) for u in g), -len(g)))
     parts: list[list[TimeUnit]] = []
@@ -588,8 +569,8 @@ def solve_times_in_parts(
 def greedy_rooms(problem: Problem, starts: dict[str, int]) -> dict[str, str] | None:
     """
     A room for every session, or None: sessions in order of start time each
-    take the smallest suitable free room (their previous room, then a
-    building their class rows already use that day, breaking ties). Phase 1's
+    take an available free room (their previous room, then a building their
+    class rows already use that day, breaking ties). Phase 1's
     per-hour room counts make this succeed in practice; it seeds CP-SAT and
     is the fallback when CP-SAT runs out of time.
     """
@@ -598,7 +579,7 @@ def greedy_rooms(problem: Problem, starts: dict[str, int]) -> dict[str, str] | N
     rooms = problem.rooms_by_id()
     row_buildings: dict[tuple[str, int], set[str]] = defaultdict(set)
     chosen: dict[str, str] = {}
-    order = sorted(starts, key=lambda k: (sessions[k].pinned is None, starts[k], -sessions[k].students))
+    order = sorted(starts, key=lambda k: (sessions[k].pinned is None, starts[k], -sessions[k].audience_count))
     for key in order:
         s, start = sessions[key], starts[key]
         hours = list(covered(start, s.length))
@@ -609,7 +590,14 @@ def greedy_rooms(problem: Problem, starts: dict[str, int]) -> dict[str, str] | N
         day = slot_day(start)
         used = set().union(*(row_buildings[(row, day)] for row in s.class_row_ids))
         prev = s.previous.room_id if s.previous is not None and s.previous.start == start else None
-        best = min(free, key=lambda r: (r != prev, rooms[r].capacity - s.students, rooms[r].building not in used))
+        best = min(
+            free,
+            key=lambda r: (
+                r != prev,
+                -rooms[r].capacity if s.audience_count > 1 else rooms[r].capacity,
+                rooms[r].building not in used,
+            ),
+        )
         chosen[key] = best
         busy.update((best, t) for t in hours)
         for row in s.class_row_ids:
@@ -625,7 +613,7 @@ def unroomable(problem: Problem, starts: dict[str, int]) -> list[dict[str, str]]
     sessions = {s.key: s for s in problem.sessions}
     busy: set[tuple[str, int]] = set()
     stuck: list[dict[str, str]] = []
-    for key in sorted(starts, key=lambda k: (sessions[k].pinned is None, starts[k], -sessions[k].students)):
+    for key in sorted(starts, key=lambda k: (sessions[k].pinned is None, starts[k], -sessions[k].audience_count)):
         s, start = sessions[key], starts[key]
         hours = list(covered(start, s.length))
         free = [r for r in _candidates(problem, s, start, None) if not any((r, t) in busy for t in hours)]
@@ -637,7 +625,7 @@ def unroomable(problem: Problem, starts: dict[str, int]) -> list[dict[str, str]]
                 {
                     "rule": "H1",
                     "entity": s.label,
-                    "message": f"No {kind} free for {s.label} ({s.students} students) on {day} "
+                    "message": f"No {kind} free for {s.label} on {day} "
                     f"{first:02d}:00-{last:02d}:00 for all its hours.",
                 }
             )
@@ -651,12 +639,8 @@ def _candidates(problem: Problem, s: Session, start: int, limit: int | None, ext
     if s.pinned is not None:
         return [s.pinned.room_id]
     hours = set(covered(start, s.length))
-    fitting = [
-        r
-        for r in problem.rooms
-        if r.room_type == s.room_type and r.capacity >= s.students and not hours & r.unavailable
-    ]
-    fitting.sort(key=lambda r: r.capacity - s.students)
+    fitting = [r for r in problem.rooms if r.room_type == s.room_type and not hours & r.unavailable]
+    fitting.sort(key=lambda r: -r.capacity if s.audience_count > 1 else r.capacity)
     chosen = fitting if limit is None else fitting[:limit]
     wanted = {extra} if extra else set()
     if s.previous is not None and s.previous.start == start:
@@ -693,7 +677,8 @@ def solve_rooms(
             for t in covered(start, s.length):
                 per_room_slot[(room_id, t)].append(var)
             if w.room_fit:
-                cost.append(w.room_fit * ((rooms[room_id].capacity - s.students) // 10) * var)
+                largest = max(r.capacity for r in problem.rooms if r.room_type == s.room_type)
+                cost.append(w.room_fit * (largest - rooms[room_id].capacity) * s.audience_count * var)
         if s.previous is not None and s.previous.start == start and w.keep_previous:
             kept = z[key].get(s.previous.room_id)
             cost.append(w.keep_previous - w.keep_previous * kept if kept is not None else w.keep_previous)

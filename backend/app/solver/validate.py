@@ -28,7 +28,7 @@ def _when(t: int) -> str:
 
 
 def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]:
-    """Every hard-rule violation (H1-H10, H13) in the placements."""
+    """Every hard-rule violation (H1, H2, H4-H10, H13) in the placements."""
     rooms = problem.rooms_by_id()
     rows = problem.rows_by_id()
     out: list[Violation] = []
@@ -57,10 +57,6 @@ def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]
         if room is None:
             out.append(Violation("H4", f"{s.label} is in an unknown room.", (s.key,)))
             continue
-        if room.capacity < s.students:
-            out.append(
-                Violation("H3", f"{s.label} has {s.students} students; {room.code} seats {room.capacity}.", (s.key,))
-            )
         if room.room_type != s.room_type:
             out.append(
                 Violation(

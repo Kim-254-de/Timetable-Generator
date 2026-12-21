@@ -512,8 +512,8 @@ def _term_rows(db: Session, term_id: uuid.UUID, ids: list[uuid.UUID]) -> list[Cl
 
 
 def _whole_class_group(offering: UnitOffering, rows: list[ClassRow]) -> None:
-    """A new unit taken by class rows with known sizes starts as one whole class; the Director can split it."""
-    if rows and all(r.student_count for r in rows) and not offering.groups:
+    """A new unit starts as one whole class; the Director can split it."""
+    if rows and not offering.groups:
         offering.groups.append(
             Group(
                 label="",

@@ -4,7 +4,7 @@ import { DAYS, hh, slotDay, slotHour } from '@/lib/format'
 import type { Cell, Entity } from '@/lib/types'
 
 const cell = (key: string, start_slot: number, extra: Partial<Cell> = {}): Cell => ({
-  key, unit_code: key.split('-')[0], group: '', room_id: 'r1', room: 'STB 1', day: slotDay(start_slot)!,
+  key, unit_code: key.split('-')[0], group: '', room_id: 'r1', room: 'STB 1', room_type: 'lecture_hall', day: slotDay(start_slot)!,
   start_time: hh(slotHour(start_slot)), end_time: hh(slotHour(start_slot) + 2), start_slot, length: 2, pinned: false,
   students: 50, ...extra,
 })

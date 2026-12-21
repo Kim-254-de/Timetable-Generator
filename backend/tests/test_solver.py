@@ -3,7 +3,7 @@ from __future__ import annotations
 import itertools
 
 from app.solver import cpsat, precheck
-from app.solver.groups import RowDemand, group_labels, propose
+from app.solver.groups import RowDemand, propose
 from app.solver.model import (
     EVENING,
     SLOTS,
@@ -81,16 +81,24 @@ def test_class_row_never_double_booked_and_rooms_respected():
     assert check(problem, result.placements) == []
 
 
-def test_room_capacity_and_type():
+def test_teaching_ignores_room_capacity_but_keeps_room_type():
     sessions = [
         _session("BIG", ("R1",), students=300),
         _session("LAB", ("R2",), students=20, room_type="lab"),
     ]
-    rooms = [_room("HALL", 400), _room("SMALL", 50), _room("LAB 1", 30, kind="lab")]
+    rooms = [_room("HALL", 10), _room("LAB 1", 30, kind="lab")]
     problem = _problem(sessions, rooms=rooms)
     result = cpsat.solve(problem, time_limit_s=10, workers=2)
     assert result.placements["BIG"].room_id == "HALL"
     assert result.placements["LAB"].room_id == "LAB 1"
+
+
+def test_units_shared_by_more_class_rows_prefer_larger_rooms():
+    shared = _session("SHARED", ("R1", "R2", "R3"), audience_count=3)
+    single = _session("SINGLE", ("R4",))
+    rooms = [_room("SMALL", 50), _room("LARGE", 500)]
+    result = cpsat.solve(_problem([shared, single], rooms=rooms, rows=("R1", "R2", "R3", "R4")), time_limit_s=10)
+    assert result.placements["SHARED"].room_id == "LARGE"
 
 
 def test_split_row_groups_rotate_through_one_lab():
@@ -178,9 +186,11 @@ def test_precheck_names_the_overloaded_class_row():
     assert any(r["rule"] == "H2" and r["entity"] == "R1" for r in result.failure["reasons"])
 
 
-def test_precheck_reports_missing_room_size():
-    result = cpsat.solve(_problem([_session("HUGE", ("R1",), students=900)]), time_limit_s=5, workers=1)
-    assert result.failure["reasons"][0]["rule"] == "H3"
+def test_precheck_does_not_reject_enrollment_larger_than_every_room():
+    problem = _problem([_session("HUGE", ("R1",), students=900)], rooms=[_room("SMALL", 10)])
+    result = cpsat.solve(problem, time_limit_s=5, workers=1)
+    assert result.status in ("OPTIMAL", "FEASIBLE"), result.failure
+    assert result.placements["HUGE"].room_id == "SMALL"
 
 
 def test_precheck_counts_day_classes_against_the_day_hours_only():
@@ -238,7 +248,7 @@ def test_validator_catches_each_rule():
         "Z": Placement(slot(0, 8), "A"),
     }
     rules = {v.rule for v in check(problem, placements)}
-    assert {"H1", "H2", "H3", "H4", "H9", "H13"} <= rules
+    assert {"H1", "H2", "H4", "H9", "H13"} <= rules
     assert {v.rule for v in check(problem, {})} == {"H5"}
     # 21:00-23:00 runs past the day's last hour; 18:00-20:00 is a real hour, but not a regular class's.
     assert "H6" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 21), "A")})}
@@ -257,14 +267,11 @@ def test_scoring_counts_gaps_and_edges():
 
 def test_group_proposal():
     rows = [RowDemand("a", "BED Y1S1", 300), RowDemand("b", "BSC Y1S1", 90), RowDemand("c", "BA Y1S1", 60)]
-    groups = propose(rows, largest_room=150)
-    assert all(g.students <= 150 for g in groups)
-    assert sum(g.students for g in groups) == 450
-    assert [g.label for g in groups][:2] == ["GR A", "GR B"]
-    split = [g for g in groups if any(m[0] == "a" for m in g.members)]
-    assert len(split) == 2  # the 300-student row is split into two parallel groups
-    assert propose([RowDemand("x", "X", 40)], 100)[0].label == ""
-    assert group_labels(28)[-2:] == ["GR AA", "GR AB"]
+    groups = propose(rows)
+    assert len(groups) == 1
+    assert groups[0].label == ""
+    assert groups[0].students == 450
+    assert {row_id for row_id, _ in groups[0].members} == {"a", "b", "c"}
 
 
 def test_rooms_that_cant_be_given_are_retried_with_rooms_kept_free(monkeypatch):
@@ -298,7 +305,7 @@ def test_a_failed_room_stage_names_the_class_the_room_type_and_the_time():
     ]
     problem = _problem(sessions, rooms=[_room("LAB 1", cap=60, kind="lab")])
     stuck = cpsat.unroomable(problem, {"A": 0, "B": 1})
-    assert [r["message"] for r in stuck] == ["No lab free for B (30 students) on MON 08:00-11:00 for all its hours."]
+    assert [r["message"] for r in stuck] == ["No lab free for B on MON 08:00-11:00 for all its hours."]
 
 
 def test_a_big_term_solved_in_parts_keeps_every_hard_rule():
@@ -324,13 +331,13 @@ def test_a_big_term_solved_in_parts_keeps_every_hard_rule():
     assert check(problem, result.placements) == []
 
 
-def test_parts_keep_a_class_rows_sessions_together_and_put_the_biggest_first():
+def test_parts_keep_a_class_rows_sessions_together_and_put_the_broadest_first():
     sessions = [_session(f"S{r}-{i}", (f"R{r}",), students=30 + r) for r in range(6) for i in range(3)]
-    sessions.append(_session("BIG", ("R2",), students=500))
+    sessions.append(_session("BROAD", ("R2",), audience_count=5))
     units = cpsat.build_units(_problem(sessions, rows=tuple(f"R{r}" for r in range(6))))
     parts = cpsat.plan_parts(units, 6)
     assert sum(len(p) for p in parts) == len(units)
-    assert parts[0][0].label == "BIG"
+    assert parts[0][0].label == "BROAD"
     for part in parts:
         rows = {r for u in part for r in u.row_ids}
         assert len(rows) <= 2  # whole rows, not scattered sessions

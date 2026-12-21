@@ -64,16 +64,17 @@ def test_import_builds_class_rows_and_offerings(client, smarttt):
     assert {p["code"] for p in readiness["problems"]} >= {"offering_hours", "offering_groups"}
 
 
-def test_group_proposal_splits_by_largest_room(client, smarttt):
+def test_group_proposal_keeps_all_class_rows_together_regardless_of_enrollment(client, smarttt):
     sign_in(client)
     term_id = setup_term(client)
     offerings = {o["unit_code"]: o for o in ok(client.get(f"/api/terms/{term_id}/offerings"))}
-    # COSC 103: 240 students, largest lecture hall 200 -> two groups.
+    # COSC 103: 240 known students across two class rows, larger than the largest hall.
     cosc103 = offerings["COSC 103"]
-    assert [g["label"] for g in cosc103["groups"]] == ["GR A", "GR B"]
-    assert all(g["student_count"] <= 200 for g in cosc103["groups"])
-    # SMED 100: 150 students in labs of 40 -> one row split into parallel groups.
-    assert len(offerings["SMED 100"]["groups"]) == 4
+    assert [g["label"] for g in cosc103["groups"]] == [""]
+    assert cosc103["groups"][0]["student_count"] == 240
+    assert len(cosc103["groups"][0]["members"]) == 2
+    # Capacity no longer splits a one-row lab unit either.
+    assert len(offerings["SMED 100"]["groups"]) == 1
     assert ok(client.get(f"/api/terms/{term_id}"))["readiness"]["ready"] is True
 
 
@@ -89,6 +90,12 @@ def test_director_edits_a_group(client, smarttt):
         )
     )
     assert edited["label"] == "GR X" and edited["student_count"] == 85
+    unknown_count = ok(
+        client.patch(
+            f"/api/groups/{group['id']}", json={"label": "GR X", "members": [{"class_row_id": row, "students": 0}]}
+        )
+    )
+    assert unknown_count["student_count"] == 0
     stranger = client.patch(
         f"/api/groups/{group['id']}",
         json={"label": "GR X", "members": [{"class_row_id": "00000000-0000-0000-0000-000000000000", "students": 5}]},
@@ -118,8 +125,9 @@ def test_run_publish_flow(client, smarttt):
     assert published["version"] == 1
     payload = smarttt.payloads[-1]
     assert payload["based_on_version"] is None
-    session = next(s for s in payload["sessions"] if s["key"] == "COSC103-GRA-1")
-    assert session["unit_id"] == 101 and session["group_label"] == "GR A"
+    session = next(s for s in payload["sessions"] if s["key"] == "COSC103-MAIN-1")
+    assert session["unit_id"] == 101 and not session["group_label"]
+    assert len(session["class_rows"]) == 2
     assert session["day_of_week"] in ("MON", "TUE", "WED", "THU", "FRI")
     assert session["class_rows"][0]["year_of_study"] == 1
 
@@ -147,8 +155,12 @@ def test_manual_move_is_checked_and_pins(client, smarttt):
     assert clash.status_code == 409
     assert clash.json()["error"]["details"]["violations"][0]["rule"] in ("H1", "H2")
 
-    lab = client.patch(f"/api/drafts/{draft_id}/sessions/{first['key']}", json={"room_id": "r-lab-1"})
-    assert lab.status_code == 409  # wrong room type / too small
+    rooms = ok(client.get("/api/rooms"))
+    wrong_type = next(room for room in rooms if room["room_type"] != first["room_type"])
+    wrong_room = client.patch(
+        f"/api/drafts/{draft_id}/sessions/{first['key']}", json={"room_id": wrong_type["id"]}
+    )
+    assert wrong_room.status_code == 409  # wrong room type
 
     # Move to the first hour where the row and the room are both free; each
     # refused attempt on the way must name the rule it would break.
@@ -221,7 +233,7 @@ def test_repair_keeps_published_and_lecturers(client, smarttt):
     # SMARTTT now reports that version with Jane on two classes.
     as_published = []
     for s in published:
-        lecturer = JANE if s["key"] in ("COSC103-GRA-1", "COSC110-MAIN-1") else None
+        lecturer = JANE if s["key"] in ("COSC103-MAIN-1", "COSC110-MAIN-1") else None
         as_published.append({**s, "section_key": s["key"], "lecturer_id": lecturer})
     smarttt.snapshot = snapshot_data(published=as_published, version=1)
     ok(client.post(f"/api/terms/{term_id}/snapshots"))

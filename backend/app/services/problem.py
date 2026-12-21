@@ -36,8 +36,7 @@ from app.solver.model import (
     Session as SolverSession,
 )
 
-# Units taught in the computer labs: each group goes to a lab when one seats
-# it, and only a group too big for every lab goes to the unit's other room type.
+# Units taught in the computer labs when lab hours are available.
 LAB_FIRST_PREFIXES = ("COSC",)
 
 
@@ -50,26 +49,26 @@ def _lab_first(unit_code: str) -> bool:
     return re.sub(r"[^A-Za-z0-9]", "", unit_code).upper().startswith(LAB_FIRST_PREFIXES)
 
 
-def room_type_for(unit_code: str, own_type: str, students: int, largest: dict[str, int], lab_first: bool = True) -> str:
+def room_type_for(unit_code: str, own_type: str, lab_first: bool = True) -> str:
     """
-    The room type a group of this unit is placed in, given the largest active
-    room of each type; the solver then picks the best-fitting free room.
+    The room type a group of this unit is placed in; room capacity is not a
+    teaching-time constraint.
     `lab_first` False: the labs are taken by other classes (`lab_groups`), so it goes to its own type.
     """
     if not _lab_first(unit_code):
         return own_type
-    if lab_first and largest.get("lab", 0) >= students:
+    if lab_first:
         return "lab"
     return own_type if own_type != "lab" else "lecture_hall"
 
 
 def lab_groups(
-    offerings: list[UnitOffering], rooms: list[Room], largest: dict[str, int], week: frozenset[int] | None = None
+    offerings: list[UnitOffering], rooms: list[Room], week: frozenset[int] | None = None
 ) -> set[uuid.UUID]:
     """
-    The computing classes (COSC) that go to a lab, while the labs' hours last (user's decision,
-    2026-12-19): first those with practical hours, then those whose size is known, the most
-    practical hours first. The rest go to their unit's own room type (a lecture hall), so the
+    The computing classes (COSC) that go to a lab, while the labs' hours last: first those with
+    practical hours, then those taken by more class rows, the most practical hours first. The rest
+    go to their unit's own room type (a lecture hall), so the
     timetable can always be made, however many computing classes the departments publish.
     Units whose own type is lab (not lab-first ones) keep the labs they need first.
     """
@@ -86,10 +85,8 @@ def lab_groups(
                 if o.room_type == "lab":
                     supply -= hours
                 continue
-            if largest.get("lab", 0) < g.student_count:
-                continue
             practical = float(g.practical_hours or 0)
-            rank = (0 if practical > 0 else 1, 0 if g.student_count > 0 else 1, -practical, o.unit_code, g.label)
+            rank = (0 if practical > 0 else 1, -len(g.members), -practical, o.unit_code, g.label)
             wanted.append((rank, g.id, hours))
     chosen: set[uuid.UUID] = set()
     for _rank, group_id, hours in sorted(wanted, key=lambda w: w[0]):
@@ -261,9 +258,6 @@ def build_problem(
         for r in data["rooms"]
         if r["status"] == "active"
     ]
-    largest: dict[str, int] = {}
-    for room in solver_rooms:
-        largest[room.room_type] = max(largest.get(room.room_type, 0), room.capacity)
     # A department with no lecturer count (entered in the Generator but left
     # empty) has no cap: H9 is skipped for it rather than forbidding every class.
     capacity = {
@@ -288,7 +282,7 @@ def build_problem(
     )
     tags = offering_tags(term_offerings, {d.id: d.code for d in db.scalars(select(Department))})
     hours = term_hours(term)
-    in_lab = lab_groups(term_offerings, solver_rooms, largest, hours.window(REGULAR))
+    in_lab = lab_groups(term_offerings, solver_rooms, hours.window(REGULAR))
     evening = evening_rows(term_offerings, rows)
     for offering in term_offerings:
         lengths = offering.session_lengths()
@@ -330,9 +324,8 @@ def build_problem(
                         class_row_ids=tuple(str(m.class_row_id) for m in group.members),
                         students=group.student_count,
                         length=length,
-                        room_type=room_type_for(
-                            offering.unit_code, offering.room_type, group.student_count, largest, group.id in in_lab
-                        ),
+                        room_type=room_type_for(offering.unit_code, offering.room_type, group.id in in_lab),
+                        audience_count=max(1, len(group.members)),
                         pinned=pinned,
                         previous=previous,
                         lecturer_id=lecturer,

@@ -285,6 +285,7 @@ export interface Cell {
   lecturer?: string
   room_id: string
   room: string
+  room_type: RoomType | null
   day: Day
   start_time: string
   end_time: string

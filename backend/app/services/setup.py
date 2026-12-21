@@ -41,7 +41,7 @@ from app.models import (
     Term,
     UnitOffering,
 )
-from app.services.problem import room_type_for, times
+from app.services.problem import times
 
 ROOM_TYPES = ("lecture_hall", "lab", "seminar")
 
@@ -630,13 +630,7 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
                 }
             ],
         }
-    rows = {r.id: r for r in db.scalars(select(ClassRow).where(ClassRow.term_id == term.id))}
     offerings = list(db.scalars(select(UnitOffering).where(UnitOffering.term_id == term.id)))
-    biggest: dict[str, int] = defaultdict(int)
-    for room in snapshot.data["rooms"]:
-        if room["status"] == "active":
-            biggest[room["room_type"]] = max(biggest[room["room_type"]], room["capacity"])
-
     for o in offerings:
         if not o.weekly_hours or not o.session_length:
             problems.append(
@@ -663,17 +657,6 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
                         "message": f"{o.unit_code} {g.label or '(whole class)'} has no class rows.",
                     }
                 )
-            kind = room_type_for(o.unit_code, o.room_type, g.student_count, biggest)
-            if g.student_count > biggest.get(kind, 0):
-                problems.append(
-                    {
-                        "code": "group_too_big",
-                        "entity": o.unit_code,
-                        "message": f"{o.unit_code} {g.label or ''} has {g.student_count} students; the "
-                        f"largest {kind.replace('_', ' ')} seats "
-                        f"{biggest.get(kind, 0)}.",
-                    }
-                )
     known_departments = {int(d["id"]) for d in snapshot.data.get("departments") or []}
     for o in offerings:
         if known_departments and o.owning_department_id not in known_departments:
@@ -686,13 +669,6 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
             )
     if not offerings:
         problems.append({"code": "no_units", "message": "Add the units taught this term (Units tab)."})
-    used_rows = {link.class_row_id for o in offerings for link in o.class_rows}
-    for row_id in used_rows:
-        row = rows.get(row_id)
-        if row is not None and row.student_count is None:
-            problems.append(
-                {"code": "row_size", "entity": row.label, "message": f"{row.label}: enter the number of students."}
-            )
     return {
         "ready": not problems,
         "problems": problems[:500],

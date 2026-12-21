@@ -176,7 +176,8 @@ def test_director_enters_everything_and_downloads(client, smarttt, db):
     assert payload["based_on_version"] is None
     cosc = next(s for s in payload["sessions"] if s["unit_code"] == "COSC 103")
     assert cosc["department"] == {"smarttt_id": CS, "code": "DCOMP", "name": "Computer Science"}
-    assert cosc["room"]["code"] in {"UTC 1", "STB 1", "STB 2", "STB 3"} and cosc["room"]["capacity"] > 0
+    assert cosc["room"]["code"] in {"UTC 1", "STB 1", "STB 2", "STB 3", "LAB 1"}
+    assert cosc["room"]["capacity"] > 0
     assert all(r["label"] and r["program_code"] for r in cosc["class_rows"])
     assert {r["department_smarttt_id"] for r in cosc["class_rows"]} <= {CS, EDU}
     assert ok(client.get(f"/api/terms/{term['id']}"))["smarttt_term_id"]
@@ -222,7 +223,7 @@ def test_attendance_reads_terms_and_published_times(client, smarttt):
     assert after["published_version"] == 1
     assert set(after["classes"]) == {"COSC100-MAIN", "COSC103-GRA", "COSC103-GRB", "COSC103-GRC"}
     meeting = after["classes"]["COSC103-GRB"][0]
-    assert meeting["room"] in {"UTC 1", "STB 1", "STB 2", "STB 3"}
+    assert meeting["room"] in {"UTC 1", "STB 1", "STB 2", "STB 3", "LAB 1"}
     assert int(meeting["end_time"][:2]) - int(meeting["start_time"][:2]) == 3
 
 
@@ -492,7 +493,7 @@ def test_a_file_naming_something_twice_is_refused_on_the_second_row(client, smar
     assert units["errors"][0]["message"] == "Unit COSC210 is also on row 1"
 
 
-def test_cosc_units_go_to_a_lab_when_one_seats_the_group(client, smarttt):
+def test_cosc_units_can_use_labs_without_student_capacity_checks(client, smarttt):
     sign_in(client)
     term = enter_term(client)  # LAB 1 seats 40; COSC 100 has 90 students, COSC 103's groups 100+
     departments = {d["code"]: d for d in ok(client.get("/api/departments"))["departments"]}
@@ -523,18 +524,47 @@ def test_cosc_units_go_to_a_lab_when_one_seats_the_group(client, smarttt):
     grid = ok(client.get(f"/api/drafts/{run['draft_id']}?view=row"))
     assert grid["draft"]["violation_count"] == 0
     rooms = {c["unit_code"]: c["room"] for e in grid["entities"] for c in e["cells"]}
-    assert rooms["COSC 110"] == "LAB 1"  # 35 students: the lab, though the unit says lecture hall
+    assert rooms["COSC 100"] == "LAB 1"  # 90 students can use the 40-seat lab
     assert rooms["MATH 110"] != "LAB 1"  # not a computing unit
-    assert rooms["COSC 100"] != "LAB 1"  # 90 students: too many for the lab
 
 
 def test_room_type_for_computing_units():
     from app.services.problem import room_type_for
 
-    largest = {"lab": 40, "lecture_hall": 200}
-    assert room_type_for("COSC 110", "lecture_hall", 35, largest) == "lab"
-    assert room_type_for("cosc110", "seminar", 40, largest) == "lab"
-    assert room_type_for("COSC 100", "lecture_hall", 90, largest) == "lecture_hall"
-    assert room_type_for("COSC 100", "lab", 90, largest) == "lecture_hall"  # too big for every lab
-    assert room_type_for("MATH 110", "lecture_hall", 35, largest) == "lecture_hall"
-    assert room_type_for("COSC 110", "lecture_hall", 35, {"lecture_hall": 200}) == "lecture_hall"  # no labs
+    assert room_type_for("COSC 110", "lecture_hall") == "lab"
+    assert room_type_for("cosc110", "seminar") == "lab"
+    assert room_type_for("COSC 100", "lecture_hall", lab_first=False) == "lecture_hall"
+    assert room_type_for("COSC 100", "lab", lab_first=False) == "lecture_hall"
+    assert room_type_for("MATH 110", "lecture_hall") == "lecture_hall"
+
+
+def test_teaching_can_be_generated_without_student_counts(client, smarttt):
+    sign_in(client)
+    term = enter_term(client)
+    departments_by_code = {d["code"]: d for d in ok(client.get("/api/departments"))["departments"]}
+    row = ok(
+        client.post(
+            f"/api/terms/{term['id']}/class-rows",
+            json={
+                "program_code": "BSC.UNKNOWN",
+                "study_year": 1,
+                "study_semester": 1,
+                "department_id": departments_by_code["DCOMP"]["id"],
+            },
+        )
+    )
+    offering = ok(
+        client.post(
+            f"/api/terms/{term['id']}/offerings",
+            json={
+                "unit_code": "COSC 999",
+                "unit_name": "Enrollment not yet known",
+                "department_id": departments_by_code["DCOMP"]["id"],
+                "class_row_ids": [row["id"]],
+            },
+        )
+    )
+    assert offering["groups"][0]["student_count"] == 0
+    assert ok(client.get(f"/api/terms/{term['id']}"))["readiness"]["ready"] is True
+    run = ok(client.post("/api/runs", json={"term_id": term["id"], "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run["failure"]

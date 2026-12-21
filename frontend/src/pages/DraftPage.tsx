@@ -188,7 +188,7 @@ function CellPanel({ cell, termId, days, firstHour, hours, editable, saving, onC
   const [day, setDay] = useState(cell.day)
   const [hour, setHour] = useState(Number(cell.start_time.slice(0, 2)))
   const [room, setRoom] = useState(cell.room_id)
-  const fitting = (rooms.data ?? []).filter((r) => cell.students == null || r.capacity >= cell.students)
+  const fitting = (rooms.data ?? []).filter((r) => cell.room_type == null || r.room_type === cell.room_type)
 
   return (
     <aside aria-label={`${cell.unit_code} ${cell.group}`} className="fixed inset-y-0 right-0 z-30 w-full max-w-sm space-y-4 border-l border-line bg-card p-5 shadow-xl">

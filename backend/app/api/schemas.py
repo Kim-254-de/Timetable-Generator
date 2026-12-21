@@ -179,7 +179,7 @@ class CopyTermBody(_Strict):
 
 class GroupMember(_Strict):
     class_row_id: uuid.UUID
-    students: Annotated[int, Field(ge=1, le=5000)]
+    students: Annotated[int, Field(ge=0, le=5000)]
 
 
 class GroupBody(_Strict):

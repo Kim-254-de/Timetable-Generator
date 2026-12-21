@@ -28,14 +28,13 @@ export const SCORE_LABELS: [string, string][] = [
   ['late_starts', 'Starts at 15:00 or later'],
   ['edge_hours', 'Hours at 07:00 or after 17:00'],
   ['building_changes', 'Extra buildings in a day'],
-  ['empty_seats', 'Empty seats'],
+  ['shared_room_priority', 'Shared units in larger rooms'],
   ['moved', 'Moved from published'],
 ]
 
 export const RULES: Record<string, string> = {
   H1: 'Room double-booked',
   H2: 'Class row double-booked',
-  H3: 'Room too small',
   H4: 'Wrong room type',
   H5: 'Not scheduled',
   H6: 'Outside teaching hours',

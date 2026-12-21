@@ -25,24 +25,14 @@ def remove_group(db: Session, offering: UnitOffering, group: Group) -> None:
     db.flush()
 
 
-def largest_rooms(snapshot_data: dict[str, Any]) -> dict[str, int]:
-    biggest: dict[str, int] = {}
-    for room in snapshot_data["rooms"]:
-        if room["status"] == "active":
-            biggest[room["room_type"]] = max(biggest.get(room["room_type"], 0), room["capacity"])
-    return biggest
-
-
 def propose_groups(db: Session, identity: Identity, term: Term, replace: bool) -> dict[str, Any]:
     """
     Proposes groups for every offering that has none (or for all, with
-    `replace`). Offerings whose class rows have no student count yet, or
-    whose room type has no room, are listed and left alone.
+    `replace`). Student counts and room capacities do not determine group membership.
     """
     snapshot = latest_snapshot(db, term)
     if snapshot is None:
         raise ApiError(409, "NO_SNAPSHOT", "Take a snapshot of SMARTTT first.")
-    biggest = largest_rooms(snapshot.data)
     rows = {r.id: r for r in db.scalars(select(ClassRow).where(ClassRow.term_id == term.id))}
     proposed, skipped = 0, []
 
@@ -50,23 +40,18 @@ def propose_groups(db: Session, identity: Identity, term: Term, replace: bool) -
         if offering.allocator_ref or (offering.groups and not replace):
             continue  # a unit a department published is split by that department
         members = [rows[link.class_row_id] for link in offering.class_rows if link.class_row_id in rows]
-        missing = [r.label for r in members if r.student_count is None]
-        if not members or missing:
+        if not members:
             skipped.append(
                 {
                     "unit_code": offering.unit_code,
-                    "reason": "no class rows" if not members else f"no size for {', '.join(missing[:5])}",
+                    "reason": "no class rows",
                 }
             )
-            continue
-        room = biggest.get(offering.room_type, 0)
-        if room <= 0:
-            skipped.append({"unit_code": offering.unit_code, "reason": f"no active {offering.room_type}"})
             continue
         demands = [RowDemand(str(r.id), r.label, int(r.student_count or 0)) for r in members]
         for old in list(offering.groups):
             remove_group(db, offering, old)
-        for g in propose(demands, room):
+        for g in propose(demands):
             offering.groups.append(
                 Group(
                     label=g.label,

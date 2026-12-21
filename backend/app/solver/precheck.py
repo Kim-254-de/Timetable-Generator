@@ -85,12 +85,6 @@ def feasible_starts(s: Session, problem: Problem) -> list[int]:
     ]
 
 
-def suitable_rooms(s: Session, problem: Problem) -> list[str]:
-    if s.pinned is not None:
-        return [s.pinned.room_id]
-    return [r.id for r in problem.rooms if r.room_type == s.room_type and r.capacity >= s.students]
-
-
 def run(problem: Problem) -> list[Finding]:
     findings: list[Finding] = []
     rows = problem.rows_by_id()
@@ -105,15 +99,6 @@ def run(problem: Problem) -> list[Finding]:
         if not feasible_starts(s, problem):
             when = hours_in_words(problem, s)
             findings.append(Finding("H8", s.label, f"{s.label} ({s.length} h) has no free time left in {when}."))
-        if not suitable_rooms(s, problem):
-            findings.append(
-                Finding(
-                    "H3",
-                    s.label,
-                    f"No {s.room_type.replace('_', ' ')} seats {s.students} students for {s.label}; "
-                    "split the group or add a room.",
-                )
-            )
         if (
             not s.lecturer_id
             and problem.require_department_capacity
@@ -147,39 +132,35 @@ def run(problem: Problem) -> list[Finding]:
             label = row.label if row else row_id
             findings.append(Finding("H2", label, f"{label} needs {hours} teaching hours; it has {free} free hours."))
 
-    # H1/H3/H4: per room type and size, the session-hours must fit in the room-hours.
+    # H1: sessions of each room type must fit in the available room-hours.
     by_type: dict[str, list[Session]] = defaultdict(list)
     for s in problem.sessions:
         by_type[s.room_type].append(s)
-    # Checked for every combination of the term's hours (the day, weekday evenings, Saturday): day
-    # classes can only use the day's room-hours, however many the evenings leave free.
+    # Checked for each combination of schedules so capacity in one part of the week cannot hide
+    # a shortage in another.
     for room_type, sessions in by_type.items():
         kinds = sorted({(s.schedule, s.part) for s in sessions})
         combos = [c for n in range(1, len(kinds) + 1) for c in itertools.combinations(kinds, n)]
-        for threshold in sorted({s.students for s in sessions}):
-            sized = [s for s in sessions if s.students >= threshold]
-            rooms = [r for r in problem.rooms if r.room_type == room_type and r.capacity >= threshold]
-            short = None
-            for combo in combos:
-                week = reach(problem, set(combo))
-                inside = [s for s in sized if problem.window_of(s) <= week]
-                need = sum(s.length for s in inside)
-                have = sum(len(week - r.unavailable) for r in rooms)
-                if need > have and (short is None or need - have > short[0] - short[1]):
-                    short = (need, have, combo)
-            if short is not None:
-                need, have, combo = short
-                kind = room_type.replace("_", " ")
-                when = f" in {_hours_of(problem, set(combo))}"
-                findings.append(
-                    Finding(
-                        "H1",
-                        f"{room_type} >= {threshold}",
-                        f"Classes of {threshold}+ students need {need} {kind}-hours{when}; "
-                        f"rooms that size offer {have}.",
-                    )
+        short = None
+        for combo in combos:
+            week = reach(problem, set(combo))
+            inside = [s for s in sessions if problem.window_of(s) <= week]
+            need = sum(s.length for s in inside)
+            rooms = [r for r in problem.rooms if r.room_type == room_type]
+            have = sum(len(week - r.unavailable) for r in rooms)
+            if need > have and (short is None or need - have > short[0] - short[1]):
+                short = (need, have, combo)
+        if short is not None:
+            need, have, combo = short
+            kind = room_type.replace("_", " ")
+            when = f" in {_hours_of(problem, set(combo))}"
+            findings.append(
+                Finding(
+                    "H1",
+                    room_type,
+                    f"Classes need {need} {kind}-hours{when}; rooms offer {have}.",
                 )
-                break
+            )
 
     # H13: a lecturer's classes must fit in the teaching week.
     lecturer_hours: dict[str, int] = defaultdict(int)

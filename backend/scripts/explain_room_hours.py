@@ -1,9 +1,10 @@
 """
-Read-only: where a run's lecture-hall hours come from (precheck H1).
+Read-only: where a run's room hours come from (precheck H1).
 
 Rebuilds the solver problem of a run exactly as the worker does and prints the
 hours it needs against the hours the rooms offer, split by timetable copy,
-department, kind of class, class size, unit and class row. Writes nothing.
+department, kind of class, recorded student count (informational), unit and
+class row. Writes nothing.
 
 On the server, from the folder of vm-app's compose.yml (nothing to copy into the image):
 
@@ -86,7 +87,8 @@ def main() -> int:
     problem = built.problem
     print(f"Run {run.id}  {run.mode}  {run.status}  created {run.created_at:%Y-%m-%d %H:%M}  snapshot {snapshot.id}")
     print(
-        f"Sessions in the problem: {len(problem.sessions)} ({sum(s.length for s in problem.sessions)} h, all room types)"
+        f"Sessions in the problem: {len(problem.sessions)} "
+        f"({sum(s.length for s in problem.sessions)} h, all room types)"
     )
 
     rt = args.room_type
@@ -122,10 +124,12 @@ def main() -> int:
     eve_need = need - day_need
     print("\n== Need against supply, per copy")
     print(
-        f"  regular (day): need {day_need} h, have {day_have} h  -> {'SHORT ' + str(day_need - day_have) if day_need > day_have else 'fits'}"
+        f"  regular (day): need {day_need} h, have {day_have} h  -> "
+        f"{'SHORT ' + str(day_need - day_have) if day_need > day_have else 'fits'}"
     )
     print(
-        f"  evening/Sat:   need {eve_need} h, have {eve_have} h  -> {'SHORT ' + str(eve_need - eve_have) if eve_need > eve_have else 'fits'}"
+        f"  evening/Sat:   need {eve_need} h, have {eve_have} h  -> "
+        f"{'SHORT ' + str(eve_need - eve_have) if eve_need > eve_have else 'fits'}"
     )
 
     depts = {d["id"]: d.get("name") or d.get("code") or str(d["id"]) for d in snapshot.data.get("departments", [])}
@@ -160,7 +164,7 @@ def main() -> int:
         _ = grp
 
     table("By kind of class", by_kind.most_common(), need)
-    table("By class size", sorted(by_band.items(), key=lambda kv: -kv[1]), need)
+    table("By recorded student count (informational)", sorted(by_band.items(), key=lambda kv: -kv[1]), need)
     table("By department", by_dept.most_common(), need, 40)
     table("By where the unit came from", by_source.most_common(), need)
     table("Units taking the most hours", by_unit.most_common(), need, 30)

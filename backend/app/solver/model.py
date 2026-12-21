@@ -8,11 +8,12 @@ Monday-Friday in the day's teaching hours; an evening class (postgraduate, or
 marked evening by its department) weekday evenings and Saturday.
 
 A *session* is one weekly meeting of a group (e.g. COSC 103 GR A, 2 hours).
-A group of a unit offering serves one or more class rows; an unsplit unit has
-one group. When one large class row is split across groups of a unit (GR A,
-GR B ...), each student attends only their own group, so the groups may meet
-together in different rooms or at different times (e.g. rotating labs); the
-row's other classes keep clear of all of them.
+A group of a unit offering serves one or more class rows; a proposed group
+contains every class row taking the unit. The Director may split it into
+separate groups (GR A, GR B ...) when needed; each class row then attends only
+its own group, so those groups may meet together in different rooms or at
+different times (e.g. rotating labs). A group serving more class rows prefers
+larger rooms, regardless of recorded student counts.
 """
 
 from __future__ import annotations
@@ -142,6 +143,8 @@ class Session:
     # For an evening class: WEEKNIGHTS or SATURDAYS when its department marked it evening or
     # weekend; "" for both (postgraduate classes with no mark).
     part: str = ""
+    # Number of distinct class rows in this group; broader units prefer larger rooms.
+    audience_count: int = 1
 
 
 @dataclass(frozen=True)
@@ -154,7 +157,7 @@ class Weights:
     edge_hours: int = 20  # S4 per session-hour at 07:00 or from 17:00
     department_peak: int = 5  # S5 per unit of a department's busiest hour
     building_changes: int = 5  # S6 per extra building a class row uses in a day
-    room_fit: int = 1  # S7 per 10 empty seats
+    room_fit: int = 1  # S7: reserve larger rooms for units shared by more class rows
     keep_previous: int = 1000  # S8 per session moved from where it was (repair only)
 
     @classmethod

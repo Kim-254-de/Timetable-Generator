@@ -11,7 +11,7 @@ result). Each score counts occurrences, not weighted penalties:
   late_starts       sessions starting at 15:00 or later (reported for comparison)
   department_peak   S5 sum over departments of their busiest hour
   building_changes  S6 extra buildings a class row uses in a day
-  empty_seats       S7 empty seats across all sessions
+  shared_room_priority S7 capacity shortfall weighted by the number of class rows
   moved             S8 sessions not where they were (repair)
 """
 
@@ -39,7 +39,7 @@ def score(problem: Problem, placements: dict[str, Placement]) -> dict[str, float
             "late_starts",
             "department_peak",
             "building_changes",
-            "empty_seats",
+            "shared_room_priority",
             "moved",
         )
     }
@@ -66,7 +66,8 @@ def score(problem: Problem, placements: dict[str, Placement]) -> dict[str, float
             result["late_starts"] += 1
         room = rooms.get(p.room_id)
         if room is not None:
-            result["empty_seats"] += max(0, room.capacity - s.students)
+            largest = max((r.capacity for r in problem.rooms if r.room_type == s.room_type), default=room.capacity)
+            result["shared_room_priority"] += (largest - room.capacity) * s.audience_count
         if s.previous is not None and s.previous != p:
             result["moved"] += 1
 
@@ -100,6 +101,6 @@ def weighted(problem: Problem, scores: dict[str, float]) -> float:
         + w.edge_hours * scores["edge_hours"]
         + w.department_peak * scores["department_peak"]
         + w.building_changes * scores["building_changes"]
-        + w.room_fit * scores["empty_seats"] / 10
+        + w.room_fit * scores["shared_room_priority"]
         + w.keep_previous * scores["moved"]
     )
