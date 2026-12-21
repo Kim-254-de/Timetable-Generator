@@ -62,9 +62,7 @@ def room_type_for(unit_code: str, own_type: str, lab_first: bool = True) -> str:
     return own_type if own_type != "lab" else "lecture_hall"
 
 
-def lab_groups(
-    offerings: list[UnitOffering], rooms: list[Room], week: frozenset[int] | None = None
-) -> set[uuid.UUID]:
+def lab_groups(offerings: list[UnitOffering], rooms: list[Room], week: frozenset[int] | None = None) -> set[uuid.UUID]:
     """
     The computing classes (COSC) that go to a lab, while the labs' hours last: first those with
     practical hours, then those taken by more class rows, the most practical hours first. The rest

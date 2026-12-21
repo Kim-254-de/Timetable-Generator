@@ -157,9 +157,7 @@ def test_manual_move_is_checked_and_pins(client, smarttt):
 
     rooms = ok(client.get("/api/rooms"))
     wrong_type = next(room for room in rooms if room["room_type"] != first["room_type"])
-    wrong_room = client.patch(
-        f"/api/drafts/{draft_id}/sessions/{first['key']}", json={"room_id": wrong_type["id"]}
-    )
+    wrong_room = client.patch(f"/api/drafts/{draft_id}/sessions/{first['key']}", json={"room_id": wrong_type["id"]})
     assert wrong_room.status_code == 409  # wrong room type
 
     # Move to the first hour where the row and the room are both free; each

@@ -625,8 +625,7 @@ def unroomable(problem: Problem, starts: dict[str, int]) -> list[dict[str, str]]
                 {
                     "rule": "H1",
                     "entity": s.label,
-                    "message": f"No {kind} free for {s.label} on {day} "
-                    f"{first:02d}:00-{last:02d}:00 for all its hours.",
+                    "message": f"No {kind} free for {s.label} on {day} {first:02d}:00-{last:02d}:00 for all its hours.",
                 }
             )
             continue
