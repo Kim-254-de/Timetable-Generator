@@ -206,9 +206,9 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 - **Reply (2026-12-21, backend):** the teaching room-hour pre-check now counts rooms by type, not student-size bands; student counts no longer limit teaching-room assignments.
 
 ### F-12 · High · Teaching rooms ignore enrolment and prioritize units shared by more class rows
-- **Raised:** 2026-12-21, backend   **Status:** in progress
+- **Raised:** 2026-12-21, backend   **Status:** done (9119ab0)
 - **What changed:** teaching generation/readiness and group proposals no longer require student counts. Teaching room capacity is not enforced for generation or manual moves; room type, availability, and no double-booking remain enforced. New proposal groups keep every class row together; the Director may still split groups. The solver gives preference to larger rooms for groups with more class rows. Exam seating continues to use student counts and exam-seat capacities.
 - **API:** `GET /api/drafts/{id}` cells now include `room_type` so the move panel can list only compatible room types. Example: `{ "unit_code": "COSC 103", "room_type": "lab", "room": "LAB 1", "students": 240 }`; capacity is not guaranteed by teaching generation. Existing `students` remains informational.
 - **Frontend:** remove student-count filtering from teaching room choices; display the shared-unit room preference score; allow a zero/unknown student count when editing group membership.
-- **Commit:** pending.
+- **Commit:** 9119ab0.
 - **Done when:** deployed and a unit shared by multiple class rows can be generated into the largest compatible room even when its recorded enrollment exceeds that room's seats; a unit without a student count is also ready to generate.
