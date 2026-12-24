@@ -89,6 +89,15 @@ class Term(Base):
     prepared_by_title: Mapped[str] = mapped_column(String(255), default="Director Examination & Timetabling")
     # Used for a unit whose own hours/session length aren't set.
     default_session_length: Mapped[int] = mapped_column(Integer, default=3)
+    # Teaching hours, as clock hours [start, end), set by the Director (H7): regular classes
+    # Monday-Friday in the day's hours; evening classes (postgraduate, or marked evening by
+    # their department) on weekday evenings and Saturday. See app.solver.model.Hours.
+    day_start: Mapped[int] = mapped_column(Integer, default=7, server_default="7")
+    day_end: Mapped[int] = mapped_column(Integer, default=19, server_default="19")
+    evening_start: Mapped[int] = mapped_column(Integer, default=17, server_default="17")
+    evening_end: Mapped[int] = mapped_column(Integer, default=21, server_default="21")
+    saturday_start: Mapped[int] = mapped_column(Integer, default=8, server_default="8")
+    saturday_end: Mapped[int] = mapped_column(Integer, default=17, server_default="17")
     # The exam period: dates, the weekdays used (0 = Monday), days off, the
     # sessions of each day ({start, end} as HH:MM), and exam seats as a share
     # of each room's teaching capacity (spacing).
@@ -164,7 +173,7 @@ class Room(Base):
     capacity: Mapped[int] = mapped_column(Integer)
     room_type: Mapped[str] = mapped_column(String(30), default="lecture_hall")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Slots (0-59) the room can't be used, e.g. maintenance.
+    # Slots (0-89, see app.solver.model) the room can't be used, e.g. maintenance.
     unavailable: Mapped[list[int]] = mapped_column(JSON, default=list)
     # Exam seats are capacity x the term's spacing (0.9) in every room. This
     # fixed number is only for a room that can't be used at that share (fixed
@@ -221,8 +230,11 @@ class ClassRow(Base):
     label: Mapped[str] = mapped_column(String(120))
     # None until known: the snapshot gives counts per programme/year/semester, not per sub-class.
     student_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Slots (0-59) this class row can't be taught, e.g. teaching practice.
+    # Slots (0-89, see app.solver.model) this class row can't be taught, e.g. teaching practice.
     unavailable: Mapped[list[int]] = mapped_column(JSON, default=list)
+    # How its department runs the class (Attendance's course mode): regular, evening, weekend,
+    # odel, school_based, part_time. "evening" and "weekend" put its classes in the evening copy.
+    mode: Mapped[str] = mapped_column(String(20), default="regular", server_default="regular")
     # Attendance's course (a department's Teaching page) this row was imported from; None for a row entered here.
     allocator_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
 
@@ -364,7 +376,7 @@ class DraftSession(Base):
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
     index: Mapped[int] = mapped_column(Integer)
     smarttt_room_id: Mapped[str] = mapped_column(String(64))
-    start_slot: Mapped[int] = mapped_column(Integer)  # 0-59, see app.solver.model
+    start_slot: Mapped[int] = mapped_column(Integer)  # 0-89, see app.solver.model
     length: Mapped[int] = mapped_column(Integer)
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
 

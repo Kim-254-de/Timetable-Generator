@@ -1,29 +1,46 @@
 """
 The timetabling problem as the solver sees it: plain data, no database.
 
-The teaching week is Monday-Friday, 07:00-19:00 (H7): 5 days x 12 one-hour
-slots = 60 slots. Slot t is day t // 12, hour 7 + t % 12.
+The grid is Monday-Saturday, 07:00-22:00: 6 days x 15 one-hour slots = 90
+slots. Slot t is day t // 15, hour 7 + t % 15. Which of those hours a class
+may use is its schedule's (H7, set by the Director per term): a regular class
+Monday-Friday in the day's teaching hours; an evening class (postgraduate, or
+marked evening by its department) weekday evenings and Saturday.
 
 A *session* is one weekly meeting of a group (e.g. COSC 103 GR A, 2 hours).
-A group of a unit offering serves one or more class rows; an unsplit unit has
-one group. When one large class row is split across groups of a unit (GR A,
-GR B ...), each student attends only their own group, so the groups may meet
-together in different rooms or at different times (e.g. rotating labs); the
-row's other classes keep clear of all of them.
+A group of a unit offering serves one or more class rows; a proposed group
+contains every class row taking the unit. The Director may split it into
+separate groups (GR A, GR B ...) when needed; each class row then attends only
+its own group, so those groups may meet together in different rooms or at
+different times (e.g. rotating labs). A group serving more class rows prefers
+larger rooms, regardless of recorded student counts.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-DAYS = ("MON", "TUE", "WED", "THU", "FRI")
+DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT")
+WEEKDAYS = 5  # MON-FRI; SAT is day 5
+SATURDAY = 5
 FIRST_HOUR = 7
-HOURS_PER_DAY = 12
+LAST_HOUR = 22  # the latest any class may end
+HOURS_PER_DAY = LAST_HOUR - FIRST_HOUR
 SLOTS = len(DAYS) * HOURS_PER_DAY
+
+# A session's schedule: which copy of the timetable it is in, and the hours it may use.
+REGULAR = "regular"
+EVENING = "evening"
+SCHEDULES = (REGULAR, EVENING)
+# Within the evening copy, the part of it a class may use: both (""), or only what its department
+# marked (user's rule, 2026-12-19): a class marked evening on weekday evenings, one marked weekend
+# on Saturday. Postgraduate classes with no mark use both.
+WEEKNIGHTS = "weeknights"
+SATURDAYS = "saturdays"
 
 
 def slot(day: int, hour: int) -> int:
-    """Slot index for day 0-4 and clock hour 7-18."""
+    """Slot index for day 0-5 (MON-SAT) and clock hour 7-21."""
     return day * HOURS_PER_DAY + (hour - FIRST_HOUR)
 
 
@@ -44,6 +61,40 @@ def valid_start(start: int, length: int) -> bool:
     if start < 0 or length < 1 or start + length > SLOTS:
         return False
     return slot_day(start) == slot_day(start + length - 1)
+
+
+@dataclass(frozen=True)
+class Hours:
+    """The Director's teaching hours for a term: [start, end) clock hours of each part of the week."""
+
+    day: tuple[int, int] = (7, 19)  # regular classes, Monday-Friday
+    evening: tuple[int, int] = (17, 21)  # evening classes, Monday-Friday
+    saturday: tuple[int, int] = (8, 17)  # evening classes, Saturday
+
+    def window(self, schedule: str, part: str = "") -> frozenset[int]:
+        """The slots a class of this schedule (and, for an evening class, part of the week) may use."""
+
+        def hours(days: range, span: tuple[int, int]) -> set[int]:
+            lo, hi = max(span[0], FIRST_HOUR), min(span[1], LAST_HOUR)
+            return {slot(d, h) for d in days for h in range(lo, hi)}
+
+        if schedule == EVENING:
+            nights = hours(range(WEEKDAYS), self.evening) if part != SATURDAYS else set()
+            saturday = hours(range(SATURDAY, SATURDAY + 1), self.saturday) if part != WEEKNIGHTS else set()
+            return frozenset(nights | saturday)
+        return frozenset(hours(range(WEEKDAYS), self.day))
+
+    def days(self, schedule: str) -> tuple[str, ...]:
+        return DAYS if schedule == EVENING else DAYS[:WEEKDAYS]
+
+    def span(self, schedule: str) -> tuple[int, int]:
+        """The first and last (exclusive) hour a printed copy of this schedule shows."""
+        if schedule == EVENING:
+            return min(self.evening[0], self.saturday[0]), max(self.evening[1], self.saturday[1])
+        return self.day
+
+    def as_dict(self) -> dict[str, list[int]]:
+        return {"day": list(self.day), "evening": list(self.evening), "saturday": list(self.saturday)}
 
 
 @dataclass(frozen=True)
@@ -87,6 +138,13 @@ class Session:
     # a session without one counts against its department's lecturers instead (H9).
     lecturer_id: str | None = None
     lecturer_name: str = ""  # for messages
+    # REGULAR or EVENING: the copy of the timetable it is in, and so the hours it may use (H7).
+    schedule: str = REGULAR
+    # For an evening class: WEEKNIGHTS or SATURDAYS when its department marked it evening or
+    # weekend; "" for both (postgraduate classes with no mark).
+    part: str = ""
+    # Number of distinct class rows in this group; broader units prefer larger rooms.
+    audience_count: int = 1
 
 
 @dataclass(frozen=True)
@@ -99,7 +157,7 @@ class Weights:
     edge_hours: int = 20  # S4 per session-hour at 07:00 or from 17:00
     department_peak: int = 5  # S5 per unit of a department's busiest hour
     building_changes: int = 5  # S6 per extra building a class row uses in a day
-    room_fit: int = 1  # S7 per 10 empty seats
+    room_fit: int = 1  # S7: reserve larger rooms for units shared by more class rows
     keep_previous: int = 1000  # S8 per session moved from where it was (repair only)
 
     @classmethod
@@ -127,7 +185,19 @@ class Problem:
     department_capacity: dict[int, int]
     weights: Weights = field(default_factory=Weights)
     # H9 is skipped for departments not listed; True makes a missing one an error instead.
-    require_department_capacity: bool = True
+    # True only for a snapshot that must give every department its lecturer count. Departments
+    # imported from Smart Attendance have none: they are not capped (H9 skipped), so the
+    # timetable can be generated before every class has its lecturer.
+    require_department_capacity: bool = False
+    # H7: the hours each schedule may use (the Director's, per term).
+    hours: Hours = field(default_factory=Hours)
+
+    def window(self, schedule: str, part: str = "") -> frozenset[int]:
+        return self.hours.window(schedule, part)
+
+    def window_of(self, s: Session) -> frozenset[int]:
+        """The hours this session may use (H7)."""
+        return self.hours.window(s.schedule, s.part)
 
     def rooms_by_id(self) -> dict[str, Room]:
         return {r.id: r for r in self.rooms}

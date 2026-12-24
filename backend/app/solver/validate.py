@@ -20,6 +20,7 @@ from app.solver.model import (
     slot_hour,
     valid_start,
 )
+from app.solver.precheck import hours_in_words
 
 
 def _when(t: int) -> str:
@@ -27,7 +28,7 @@ def _when(t: int) -> str:
 
 
 def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]:
-    """Every hard-rule violation (H1-H10, H13) in the placements."""
+    """Every hard-rule violation (H1, H2, H4-H10, H13) in the placements."""
     rooms = problem.rooms_by_id()
     rows = problem.rows_by_id()
     out: list[Violation] = []
@@ -48,16 +49,14 @@ def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]
             out.append(Violation("H5", f"{s.label} is not scheduled.", (s.key,)))
             continue
         if not valid_start(p.start, s.length):
-            out.append(Violation("H6", f"{s.label} must fit in one day between 07:00 and 19:00.", (s.key,)))
+            out.append(Violation("H6", f"{s.label} must start and end on the same day.", (s.key,)))
             continue
+        if not problem.window_of(s).issuperset(covered(p.start, s.length)):
+            out.append(Violation("H7", f"{s.label} is outside {hours_in_words(problem, s)}.", (s.key,)))
         room = rooms.get(p.room_id)
         if room is None:
             out.append(Violation("H4", f"{s.label} is in an unknown room.", (s.key,)))
             continue
-        if room.capacity < s.students:
-            out.append(
-                Violation("H3", f"{s.label} has {s.students} students; {room.code} seats {room.capacity}.", (s.key,))
-            )
         if room.room_type != s.room_type:
             out.append(
                 Violation(

@@ -3,7 +3,7 @@ import { Dialog, Field, inputClass } from '@/components/Dialog'
 import { btn } from '@/components/ui'
 import type { BulkColumn } from '@/components/BulkPaste'
 import { errorMessage } from '@/lib/api'
-import { termText } from '@/lib/format'
+import { hh, termText } from '@/lib/format'
 import {
   useCopyTerm,
   useCreateClassRow,
@@ -40,7 +40,15 @@ export const UNIT_COLUMNS: BulkColumn[] = [
     hint: 'The class rows that take the unit, separated by ";" (exactly as on the Class rows tab)' },
 ]
 
-/** Term details printed on the timetable. */
+/** The Director's teaching hours: [start, end) clock hours of each part of the week. */
+const HOUR_PARTS: [string, 'day' | 'evening' | 'saturday', string][] = [
+  ['Regular classes, Monday-Friday', 'day', 'Undergraduate and other regular classes'],
+  ['Evening classes, Monday-Friday', 'evening', 'Postgraduate classes (unit 500 and up), and classes a department marked evening'],
+  ['Saturday classes', 'saturday', 'Postgraduate classes, and classes a department marked weekend'],
+]
+const CLOCK = Array.from({ length: 16 }, (_, i) => 7 + i) // 07:00-22:00
+
+/** Term details printed on the timetable, and its teaching hours. */
 export function TermDetailsForm({ term }: { term: Term }) {
   const patch = usePatchTerm(term.id)
   const [form, setForm] = useState({
@@ -52,6 +60,12 @@ export function TermDetailsForm({ term }: { term: Term }) {
     prepared_by: term.prepared_by,
     prepared_by_title: term.prepared_by_title,
     default_session_length: term.default_session_length,
+    day_start: term.day_start,
+    day_end: term.day_end,
+    evening_start: term.evening_start,
+    evening_end: term.evening_end,
+    saturday_start: term.saturday_start,
+    saturday_end: term.saturday_end,
   })
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
   const submit = (e: FormEvent) => {
@@ -62,6 +76,12 @@ export function TermDetailsForm({ term }: { term: Term }) {
       end_date: form.end_date || null,
       use_from: form.use_from || null,
       default_session_length: Number(form.default_session_length),
+      day_start: Number(form.day_start),
+      day_end: Number(form.day_end),
+      evening_start: Number(form.evening_start),
+      evening_end: Number(form.evening_end),
+      saturday_start: Number(form.saturday_start),
+      saturday_end: Number(form.saturday_end),
     })
   }
   return (
@@ -79,6 +99,32 @@ export function TermDetailsForm({ term }: { term: Term }) {
         <Field label="Prepared by"><input value={form.prepared_by} onChange={set('prepared_by')} placeholder="Dr. …" className={inputClass} /></Field>
         <Field label="Title"><input value={form.prepared_by_title} onChange={set('prepared_by_title')} className={inputClass} /></Field>
       </div>
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-semibold">Teaching hours</legend>
+        <p className="text-xs text-muted">
+          One run makes two copies of the timetable: regular classes Monday-Friday, and postgraduate and evening classes on weekday
+          evenings and Saturday. Both may run at the same time; no lecturer or room is booked twice.
+        </p>
+        {HOUR_PARTS.map(([label, part, hint]) => {
+          const start = `${part}_start` as const
+          const end = `${part}_end` as const
+          return (
+            <div key={part} className="grid items-end gap-2 sm:grid-cols-[1fr_auto_auto]">
+              <p className="text-sm">{label}<span className="block text-xs text-muted">{hint}</span></p>
+              <label className="text-xs">From
+                <select aria-label={`${label} from`} value={form[start]} onChange={set(start)} className={inputClass}>
+                  {CLOCK.slice(0, -1).map((h) => <option key={h} value={h}>{hh(h)}</option>)}
+                </select>
+              </label>
+              <label className="text-xs">To
+                <select aria-label={`${label} to`} value={form[end]} onChange={set(end)} className={inputClass}>
+                  {CLOCK.slice(1).map((h) => <option key={h} value={h}>{hh(h)}</option>)}
+                </select>
+              </label>
+            </div>
+          )
+        })}
+      </fieldset>
       {patch.isError && <p role="alert" className="text-sm text-danger">{errorMessage(patch.error)}</p>}
       {patch.isSuccess && <p role="status" className="text-sm text-success">Saved.</p>}
       <button type="submit" disabled={patch.isPending} className={btn.primary}>Save details</button>

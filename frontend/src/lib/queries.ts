@@ -3,6 +3,7 @@ import { api, get } from './api'
 import type {
   BulkResult,
   ClassRow,
+  Copy,
   Department,
   DepartmentList,
   DepartmentSync,
@@ -45,7 +46,7 @@ export const keys = {
   rooms: (id: string) => ['rooms', id] as const,
   runs: (id: string) => ['runs', id] as const,
   run: (id: string) => ['run', id] as const,
-  grid: (id: string, view: View) => ['grid', id, view] as const,
+  grid: (id: string, view: View, copy: Copy) => ['grid', id, view, copy] as const,
   roomList: ['room-list'] as const,
   departments: ['departments'] as const,
   submissions: (id: string) => ['submissions', id] as const,
@@ -74,8 +75,9 @@ export const useRuns = (termId: string) =>
     refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'queued' || r.status === 'running') ? 3000 : false),
   })
 
-export const useGrid = (draftId: string, view: View) =>
-  useQuery({ queryKey: keys.grid(draftId, view), queryFn: () => get<Grid>(`/drafts/${draftId}`, { view }) })
+/** One copy of the draft's timetable: regular classes, or evening and Saturday ones. */
+export const useGrid = (draftId: string, view: View, copy: Copy) =>
+  useQuery({ queryKey: keys.grid(draftId, view, copy), queryFn: () => get<Grid>(`/drafts/${draftId}`, { view, copy }) })
 
 export function useLogin() {
   const qc = useQueryClient()
@@ -338,8 +340,8 @@ export const useSendPublication = (termId: string) =>
   useTermMutation(termId, (version: number) => post<PublicationItem>(`/terms/${termId}/publications/${version}/send`, {}))
 
 export type ExportFormat = 'pdf' | 'docx' | 'xlsx'
-export const exportUrl = (draftId: string, view: View, format: ExportFormat = 'pdf') =>
-  `${import.meta.env.VITE_API_URL ?? '/api'}/drafts/${draftId}/export.${format}?view=${view}`
+export const exportUrl = (draftId: string, view: View, format: ExportFormat = 'pdf', copy?: Copy) =>
+  `${import.meta.env.VITE_API_URL ?? '/api'}/drafts/${draftId}/export.${format}?view=${view}${copy ? `&copy=${copy}` : ''}`
 
 // -- exams ----------------------------------------------------------------------------------
 

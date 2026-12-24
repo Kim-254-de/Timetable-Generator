@@ -114,6 +114,16 @@ function ImportSummary({ result }: { result: ImportResult }) {
     <div role="status" className="space-y-1 rounded-lg bg-success-soft px-4 py-3 text-sm text-success">
       <p>Imported {result.departments.join(', ')}. Class rows: {changeText(result.class_rows)}.</p>
       {Object.entries(result.units).map(([code, c]) => <p key={code}>{code} units: {changeText(c)}.</p>)}
+      {(result.merged?.length ?? 0) > 0 && (
+        <details>
+          <summary className="cursor-pointer">
+            {result.merged!.length} common {result.merged!.length === 1 ? 'unit is' : 'units are'} one class for several departments (same unit, same lecturer)
+          </summary>
+          <ul className="mt-1 list-disc pl-5">
+            {result.merged!.map((m) => <li key={`${m.unit}${m.kept_in}`}>{m.unit} with {m.lecturer || 'the same lecturer'}: {m.departments.join(', ')} (under {m.kept_in})</li>)}
+          </ul>
+        </details>
+      )}
       {result.not_published.length > 0 && (
         <p className="text-warning">Not published yet: {result.not_published.map((d) => d.code).join(', ')}.</p>
       )}

@@ -17,13 +17,26 @@ from app.auth import Identity
 from app.clients.smarttt import SmartttClient, SmartttMisconfigured, SmartttRefused, SmartttUnavailable
 from app.errors import ApiError
 from app.models import Department, Draft, DraftSession, DraftStatus, Publication, RunMode, Term, UnitOffering
-from app.services.problem import Built, build_problem, placements_of, times
+from app.services.problem import Built, build_problem, placements_of, term_hours, times
 from app.services.setup import audit, latest_snapshot
-from app.solver.model import DAYS, Placement, Weights, slot, valid_start
+from app.solver.model import (
+    DAYS,
+    FIRST_HOUR,
+    LAST_HOUR,
+    REGULAR,
+    SCHEDULES,
+    Placement,
+    Weights,
+    slot,
+    valid_start,
+)
 from app.solver.scoring import score
 from app.solver.validate import check
 
 VIEWS = ("row", "room", "department")
+# The two copies of the teaching timetable, reviewed and downloaded apart, published together:
+# regular classes (Monday-Friday) and evening classes (weekday evenings and Saturday).
+COPIES = SCHEDULES
 
 
 def get_draft(db: Session, draft_id: str) -> Draft:
@@ -86,6 +99,7 @@ CELL_FIELDS = (
     "lecturer",
     "room_id",
     "room",
+    "room_type",
     "day",
     "start_time",
     "end_time",
@@ -93,6 +107,7 @@ CELL_FIELDS = (
     "length",
     "pinned",
     "students",
+    "schedule",
 )
 
 
@@ -122,6 +137,7 @@ def _cells(db: Session, draft: Draft) -> list[dict[str, Any]]:
                 "lecturer": group.lecturer_name if group else "",
                 "room_id": ds.smarttt_room_id,
                 "room": room.get("code", "?"),
+                "room_type": s.room_type if s else None,
                 "day": day,
                 "start_time": start,
                 "end_time": end,
@@ -133,6 +149,7 @@ def _cells(db: Session, draft: Draft) -> list[dict[str, Any]]:
                 "department": {"id": department, "name": department_names.get(department, f"Department {department}")},
                 "room_capacity": room.get("capacity"),
                 "room_building": room.get("building"),
+                "schedule": s.schedule if s else REGULAR,
             }
         )
     return cells
@@ -171,24 +188,45 @@ def publication_of(db: Session, draft: Draft) -> Publication | None:
     )
 
 
-def grid(db: Session, draft: Draft, view: str) -> dict[str, Any]:
+def grid(db: Session, draft: Draft, view: str, copy: str | None = None) -> dict[str, Any]:
     """
     The draft laid out like the printed timetable: one grid per class row,
     room or department. An approved version shows (and downloads) exactly as
-    it was approved, whatever has been edited since.
+    it was approved, whatever has been edited since. `copy` (regular or
+    evening) keeps only that copy's classes, on its days and hours; None shows
+    every class on the whole week.
     """
     if view not in VIEWS:
         raise ApiError(422, "VALIDATION_ERROR", f"view must be one of {', '.join(VIEWS)}.")
+    if copy is not None and copy not in COPIES:
+        raise ApiError(422, "VALIDATION_ERROR", f"copy must be one of {', '.join(COPIES)}.")
     publication = publication_of(db, draft)
     frozen = publication.record if publication is not None else None
+    cells = frozen if frozen is not None else _cells(db, draft)
+    counts = {c: sum(1 for cell in cells if (cell.get("schedule") or REGULAR) == c) for c in COPIES}
+    hours = term_hours(db.get(Term, draft.term_id))  # type: ignore[arg-type]
+    if copy is not None:
+        cells = [c for c in cells if (c.get("schedule") or REGULAR) == copy]
+        days = list(hours.days(copy))
+        first, last = hours.span(copy)
+        # A class the Director moved outside the copy's hours still shows.
+        for c in cells:
+            first = min(first, int(c["start_time"][:2]))
+            last = max(last, int(c["end_time"][:2]))
+    else:
+        days = list(DAYS)
+        first, last = FIRST_HOUR, LAST_HOUR
     return {
         "draft": draft_summary(db, draft),
         "view": view,
-        "days": list(DAYS),
-        "first_hour": 7,
-        "hours": 12,
+        "copy": copy,
+        "copies": counts,
+        "teaching_hours": hours.as_dict(),
+        "days": days,
+        "first_hour": first,
+        "hours": last - first,
         "as_approved": frozen is not None,
-        "entities": _layout(frozen if frozen is not None else _cells(db, draft), view),
+        "entities": _layout(cells, view),
     }
 
 
@@ -228,7 +266,7 @@ def move_session(
             raise ApiError(
                 409,
                 "HARD_RULE",
-                f"{key} must fit in one day between 07:00 and 19:00.",
+                f"{key} must start and end on the same day, between {FIRST_HOUR:02d}:00 and {LAST_HOUR:02d}:00.",
                 {"violations": [{"rule": "H6", "message": "Outside teaching hours."}]},
             )
     new_room = room_id or ds.smarttt_room_id

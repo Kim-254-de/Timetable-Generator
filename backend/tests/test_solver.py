@@ -3,8 +3,10 @@ from __future__ import annotations
 import itertools
 
 from app.solver import cpsat, precheck
-from app.solver.groups import RowDemand, group_labels, propose
+from app.solver.groups import RowDemand, propose
 from app.solver.model import (
+    EVENING,
+    SLOTS,
     ClassRow,
     Placement,
     Problem,
@@ -79,16 +81,24 @@ def test_class_row_never_double_booked_and_rooms_respected():
     assert check(problem, result.placements) == []
 
 
-def test_room_capacity_and_type():
+def test_teaching_ignores_room_capacity_but_keeps_room_type():
     sessions = [
         _session("BIG", ("R1",), students=300),
         _session("LAB", ("R2",), students=20, room_type="lab"),
     ]
-    rooms = [_room("HALL", 400), _room("SMALL", 50), _room("LAB 1", 30, kind="lab")]
+    rooms = [_room("HALL", 10), _room("LAB 1", 30, kind="lab")]
     problem = _problem(sessions, rooms=rooms)
     result = cpsat.solve(problem, time_limit_s=10, workers=2)
     assert result.placements["BIG"].room_id == "HALL"
     assert result.placements["LAB"].room_id == "LAB 1"
+
+
+def test_units_shared_by_more_class_rows_prefer_larger_rooms():
+    shared = _session("SHARED", ("R1", "R2", "R3"), audience_count=3)
+    single = _session("SINGLE", ("R4",))
+    rooms = [_room("SMALL", 50), _room("LARGE", 500)]
+    result = cpsat.solve(_problem([shared, single], rooms=rooms, rows=("R1", "R2", "R3", "R4")), time_limit_s=10)
+    assert result.placements["SHARED"].room_id == "LARGE"
 
 
 def test_split_row_groups_rotate_through_one_lab():
@@ -135,7 +145,7 @@ def test_pinned_session_stays_put():
 
 
 def test_unavailable_hours_are_avoided():
-    blocked = frozenset(t for t in range(60) if slot_hour(t) < 17)  # only 17:00-19:00 free
+    blocked = frozenset(t for t in range(SLOTS) if slot_hour(t) < 17)  # only 17:00-19:00 free
     rows = [ClassRow(id="R1", label="R1", unavailable=blocked)]
     problem = Problem(
         rooms=[_room("A")], class_rows=rows, sessions=[_session("U", ("R1",))], department_capacity={1: 5}
@@ -176,9 +186,28 @@ def test_precheck_names_the_overloaded_class_row():
     assert any(r["rule"] == "H2" and r["entity"] == "R1" for r in result.failure["reasons"])
 
 
-def test_precheck_reports_missing_room_size():
-    result = cpsat.solve(_problem([_session("HUGE", ("R1",), students=900)]), time_limit_s=5, workers=1)
-    assert result.failure["reasons"][0]["rule"] == "H3"
+def test_precheck_does_not_reject_enrollment_larger_than_every_room():
+    problem = _problem([_session("HUGE", ("R1",), students=900)], rooms=[_room("SMALL", 10)])
+    result = cpsat.solve(problem, time_limit_s=5, workers=1)
+    assert result.status in ("OPTIMAL", "FEASIBLE"), result.failure
+    assert result.placements["HUGE"].room_id == "SMALL"
+
+
+def test_precheck_counts_day_classes_against_the_day_hours_only():
+    # One room: 60 day hours, 79 in the whole week (evenings from 17:00 and Saturday). 63 hours of
+    # day classes fit the week but not the day, which is the only part of it they may use.
+    sessions = [_session(f"D{i}", (f"R{i % 3}",), length=3) for i in range(21)]
+    problem = _problem(sessions, rooms=[_room("ONLY", 100)], rows=("R0", "R1", "R2"))
+    findings = [f for f in precheck.run(problem) if f.rule == "H1"]
+    assert findings and "in the weekday teaching hours (07:00-19:00)" in findings[0].message
+    assert "need 63" in findings[0].message and "offer 60" in findings[0].message
+
+
+def test_precheck_lets_day_classes_fit_when_evening_classes_use_the_evening():
+    sessions = [_session(f"D{i}", (f"R{i % 3}",), length=3) for i in range(20)]  # 60 day hours
+    sessions += [_session(f"E{i}", ("R3",), length=3, schedule=EVENING) for i in range(6)]  # 18 of the 19 left
+    problem = _problem(sessions, rooms=[_room("ONLY", 100)], rows=("R0", "R1", "R2", "R3"))
+    assert [f for f in precheck.run(problem) if f.rule == "H1"] == []
 
 
 def test_solver_infeasibility_is_explained():
@@ -219,9 +248,11 @@ def test_validator_catches_each_rule():
         "Z": Placement(slot(0, 8), "A"),
     }
     rules = {v.rule for v in check(problem, placements)}
-    assert {"H1", "H2", "H3", "H4", "H9", "H13"} <= rules
+    assert {"H1", "H2", "H4", "H9", "H13"} <= rules
     assert {v.rule for v in check(problem, {})} == {"H5"}
-    assert "H6" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 18), "A")})}
+    # 21:00-23:00 runs past the day's last hour; 18:00-20:00 is a real hour, but not a regular class's.
+    assert "H6" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 21), "A")})}
+    assert "H7" in {v.rule for v in check(problem, {**placements, "X": Placement(slot(0, 18), "A")})}
 
 
 def test_scoring_counts_gaps_and_edges():
@@ -236,11 +267,94 @@ def test_scoring_counts_gaps_and_edges():
 
 def test_group_proposal():
     rows = [RowDemand("a", "BED Y1S1", 300), RowDemand("b", "BSC Y1S1", 90), RowDemand("c", "BA Y1S1", 60)]
-    groups = propose(rows, largest_room=150)
-    assert all(g.students <= 150 for g in groups)
-    assert sum(g.students for g in groups) == 450
-    assert [g.label for g in groups][:2] == ["GR A", "GR B"]
-    split = [g for g in groups if any(m[0] == "a" for m in g.members)]
-    assert len(split) == 2  # the 300-student row is split into two parallel groups
-    assert propose([RowDemand("x", "X", 40)], 100)[0].label == ""
-    assert group_labels(28)[-2:] == ["GR AA", "GR AB"]
+    groups = propose(rows)
+    assert len(groups) == 1
+    assert groups[0].label == ""
+    assert groups[0].students == 450
+    assert {row_id for row_id, _ in groups[0].members} == {"a", "b", "c"}
+
+
+def test_rooms_that_cant_be_given_are_retried_with_rooms_kept_free(monkeypatch):
+    """Classes of several hours must keep one room throughout: when the first times found can't all be
+    given rooms, the times are found again keeping some of each room type free every hour."""
+    sessions = [_session(f"S{i}", length=3, rows=(f"R{i}",)) for i in range(6)]
+    problem = _problem(sessions, rooms=[_room("H1"), _room("H2"), _room("H3")], rows=tuple(f"R{i}" for i in range(6)))
+    slacks: list[float] = []
+    real_times, real_rooms = cpsat.solve_times, cpsat.solve_rooms
+
+    def times(*args, **kwargs):
+        slacks.append(args[6] if len(args) > 6 else kwargs.get("room_slack", 0.0))
+        return real_times(*args, **kwargs)
+
+    def rooms(problem, starts, *args, **kwargs):
+        # The first attempt's times "can't" be given rooms.
+        return ("INFEASIBLE", {}) if len(slacks) == 1 else real_rooms(problem, starts, *args, **kwargs)
+
+    monkeypatch.setattr(cpsat, "solve_times", times)
+    monkeypatch.setattr(cpsat, "solve_rooms", rooms)
+    monkeypatch.setattr(cpsat, "greedy_rooms", lambda problem, starts: None)
+    solution = cpsat.solve(problem, time_limit_s=20, workers=1)
+    assert solution.placements and not check(problem, solution.placements)
+    assert slacks == [0.0, 0.1]
+
+
+def test_a_failed_room_stage_names_the_class_the_room_type_and_the_time():
+    sessions = [
+        _session("A", ("R1",), length=3, students=40, room_type="lab"),
+        _session("B", ("R2",), length=3, students=30, room_type="lab"),
+    ]
+    problem = _problem(sessions, rooms=[_room("LAB 1", cap=60, kind="lab")])
+    stuck = cpsat.unroomable(problem, {"A": 0, "B": 1})
+    assert [r["message"] for r in stuck] == ["No lab free for B on MON 08:00-11:00 for all its hours."]
+
+
+def test_a_big_term_solved_in_parts_keeps_every_hard_rule():
+    # 12 class rows of 4 sessions each, some shared by two rows, one lecturer across rows; parts of 10.
+    sessions = []
+    for r in range(12):
+        for i in range(4):
+            sessions.append(
+                _session(
+                    f"R{r}-{i}",
+                    (f"R{r}",),
+                    length=2,
+                    students=40 + 10 * r,
+                    lecturer_id="L1" if i == 0 and r < 6 else None,
+                )
+            )
+    sessions += [_session(f"SH{r}", (f"R{r}", f"R{r + 1}"), length=2, students=90) for r in range(0, 12, 2)]
+    rooms = [_room("A", 100), _room("B", 150), _room("D", 150), _room("E", 100), _room("C", 60)]
+    problem = _problem(sessions, rooms=rooms, rows=tuple(f"R{r}" for r in range(12)), capacity={1: 50})
+    result = cpsat.solve(problem, time_limit_s=60, workers=2, part_size=10)
+    assert result.status in ("OPTIMAL", "FEASIBLE"), result.failure
+    assert len(result.placements) == len(sessions)
+    assert check(problem, result.placements) == []
+
+
+def test_parts_keep_a_class_rows_sessions_together_and_put_the_broadest_first():
+    sessions = [_session(f"S{r}-{i}", (f"R{r}",), students=30 + r) for r in range(6) for i in range(3)]
+    sessions.append(_session("BROAD", ("R2",), audience_count=5))
+    units = cpsat.build_units(_problem(sessions, rows=tuple(f"R{r}" for r in range(6))))
+    parts = cpsat.plan_parts(units, 6)
+    assert sum(len(p) for p in parts) == len(units)
+    assert parts[0][0].label == "BROAD"
+    for part in parts:
+        rows = {r for u in part for r in u.row_ids}
+        assert len(rows) <= 2  # whole rows, not scattered sessions
+
+
+def test_a_part_that_cannot_be_placed_is_named():
+    # Counts pass, but one lecturer is pinned to two classes at the same hour.
+    at = Placement(start=slot(1, 9), room_id="A")
+    sessions = [
+        _session("P1", ("R1",), lecturer_id="L", pinned=at),
+        _session("P2", ("R2",), lecturer_id="L", pinned=Placement(start=slot(1, 9), room_id="B")),
+    ]
+    sessions += [_session(f"F{i}", (f"R{3 + i % 4}",)) for i in range(16)]
+    rooms = [_room("A", 100), _room("B", 100), _room("C", 100)]
+    problem = _problem(sessions, rooms=rooms, rows=tuple(f"R{r}" for r in range(1, 7)))
+    assert precheck.run(problem) == []
+    result = cpsat.solve(problem, time_limit_s=30, workers=1, part_size=4)
+    assert not result.placements
+    assert result.failure is not None and result.failure["stage"] == "time"
+    assert "couldn't be placed" in result.failure["reasons"][0]["message"]

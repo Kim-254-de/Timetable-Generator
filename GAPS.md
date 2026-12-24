@@ -124,4 +124,91 @@ Use `B-` for items the backend should act on, and `F-` for items the frontend sh
 <!-- Add F-<n> entries here: endpoints or fields added, renamed or removed; changed error codes,
      enums, auth or limits; anything a screen now shows wrongly; anything you noticed in the UI. -->
 
-_Nothing yet._
+### F-1 · Medium · Common units across departments are one class; one class row per label
+- **Raised:** 2026-12-19, backend   **Status:** done (frontend on branch feature/common-units-across-departments)
+- **What changed:** Smart Attendance now lets several departments list the same unit and the same class (its F-15). On `POST /api/terms/{id}/departments/import`:
+  - a class listed by several departments ("BCOM Y1S2" by Business and by Computer Science) is one class row, with the higher of their numbers;
+  - each department's unit is its own offering (a second department's COSC 103 no longer takes over the first's);
+  - the same unit with the same lecturer (same staff number, or the same name without title and FT/PT) in several departments' lists is one group: kept in the department whose group has the most students, with every department's classes, so it gets one session and one room for all (user's rule). A department left with no group of that unit doesn't import it. Groups without a lecturer, and two groups of one department, are never merged.
+  - the import result has a new `merged: [{ unit, lecturer, kept_in, departments }]`.
+  - two units with one code in a term (two departments' COSC 103, or a code a department uses for two units with different titles) never share a session key: the first, by department code then title, keeps `COSC103-…`; another is tagged `COSC103.DBUS-…` (with a short title when its department has two). Units with different titles never merge.
+- **Why it matters:** the Departments tab's import summary lists the common units (done in `DepartmentSubmissions.tsx`).
+- **Done when:** nothing further.
+
+### F-2 · Medium · Generate before lecturers are named; lecturers named later update the published timetable
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** a department with no lecturer count no longer stops a run ("Department 100000 has no lecturer count in the snapshot."): it is simply not capped (H9 skipped). New `POST /api/integrations/attendance/terms/{id}/lecturers` (X-API-Key = ATTENDANCE_API_KEY), called by Smart Attendance when a department publishes or names a lecturer -> `{ "updated": ["COSC 103 GR A", …], "version": 5 | null, "smarttt": { "sent", "reason" } | null, "clashes": [{ "lecturer", "day_of_week", "classes": [...] }] }`: groups take the departments' lecturers; when the published version has a class whose lecturer changed, a new version is recorded and sent to SMARTTT with the same days, times and rooms (published_by "Smart Attendance (lecturers named by departments)"). Clashes are reported, not fixed (re-solve to fix).
+- **Why it matters:** the Publications list will show versions published by Smart Attendance; a future Term page note could show `clashes`.
+- **Done when:** nothing further.
+
+### F-3 · Low · Computing classes take the labs only while the labs' hours last
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** COSC classes still go to a lab first, but only up to 85% of the labs' free hours: those with practical hours first, then those with a known number of students, most practical hours first; the rest go to their unit's own room type. A run no longer fails with "Classes of 0+ students need 200 lab-hours; rooms that size offer 60." (user's decision).
+- **Why it matters:** draft grids may show COSC classes in lecture halls when the labs are full.
+- **Done when:** nothing further.
+
+### F-4 · Medium · Every imported unit is the term's class length, once a week
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** "Import published departments" sets each unit's weekly hours and session length to the term's "Class length" (3 h by default), not to what Attendance sent (which came from the credit factor: 2 h, or 4 h in 2 h classes). User's rule: teaching hours are the same for every unit. Also the labs' share for COSC classes is now 75% (85% left one lab too full to fit 3-hour classes into).
+- **Why it matters:** the Director must import again for units already imported to take 3 hours.
+- **Done when:** nothing further.
+
+### F-5 · Medium · When rooms can't be given, the solver tries again; a failure names the class, room type and time
+- **Raised:** 2026-12-19, backend   **Status:** done (no frontend change needed)
+- **What changed:** a run whose times couldn't all be given rooms ("The times found cannot all be given rooms") now finds the times again keeping 10%, then 20%, of each room type free every hour, so a class of several hours can keep one room throughout (common now that every class is 3 hours). Each retry has a short time of its own, so a run can take a little longer than its limit. If it still fails, `failure.reasons` name each class that found no room: "No lab free for COSC 120 (40 students) on TUE 10:00-13:00 for all its hours." (`stage` stays `rooms`, `count` is how many).
+- **Why it matters:** the run page shows those reasons as they come; nothing to change unless the list should be grouped.
+- **Done when:** nothing further.
+
+
+### F-6 · High · Two copies of the teaching timetable: regular (Mon-Fri) and postgraduate/evening (weekday evenings + Saturday)
+- **Raised:** 2026-12-19, backend   **Status:** done (frontend in the same commit, branch feature/evening-saturday-copies)
+- **What changed (user's rules):** one run makes both copies, so no lecturer or room is booked twice between them. A class is **evening** when its unit is postgraduate (number 500 and up: `MBAD 861`, `EDUC 5101`), when any of its class rows is marked `evening` or `weekend` by its department in Smart Attendance (the course `mode`, now imported as `class_rows.mode`), or when it is shared with a postgraduate class row (a row taking any 500+ unit). Every other class is **regular**. Regular classes go Monday-Friday within the day's hours; evening classes on weekday evenings and Saturday. Both may run at the same hour.
+- **The slot grid is now Monday-Saturday x 07:00-22:00 (6 x 15 = 90 slots;** slot = day x 15 + hour - 7). Migration 0016 renumbers every stored slot (draft sessions, rooms' and class rows' `unavailable`, snapshots, approved versions' records). `unavailable` accepts 0-89. `Day` includes `SAT`.
+- **Term:** new fields, set by the Director, clock hours 7-22, start before end (else 422 `VALIDATION_ERROR` "Saturday hours must start before they end (17:00-09:00)."): `day_start` 7, `day_end` 19, `evening_start` 17, `evening_end` 21, `saturday_start` 8, `saturday_end` 17 (defaults). `PATCH /api/terms/{id}` `{"evening_end": 22, "saturday_end": 18}`.
+- **Draft grid:** `GET /api/drafts/{id}?view=row&copy=regular|evening` returns that copy's classes only, with its `days` (regular MON-FRI; evening MON-SAT) and `first_hour`/`hours` (regular the day's hours; evening from the earliest evening/Saturday start to the latest end). New fields: `copy`, `copies` (`{"regular": 120, "evening": 34}`), `teaching_hours` (`{"day": [7, 19], "evening": [17, 21], "saturday": [8, 17]}`), and `schedule` on every cell. Without `copy`: every class on the whole Mon-Sat 07:00-22:00 week. A bad `copy` is 422. Cells are placed by `day` + `start_time` (not `start_slot`).
+- **Downloads:** `/api/drafts/{id}/export.{pdf,docx,xlsx}?view=…&copy=regular|evening`: that copy's grid, titled "REGULAR CLASSES (MONDAY-FRIDAY)" or "POSTGRADUATE AND EVENING CLASSES (WEEKDAY EVENINGS AND SATURDAY)"; the file name ends `-regular-row.docx` / `-evening-row.docx`.
+- **Rules:** new hard rule **H7** "outside its copy's hours" (a move of a regular class to Saturday, or an evening class into the day, is refused with 409 `HARD_RULE`). H6 now means "doesn't start and end on the same day". S4 (edge hours) and the early/late start counts apply to regular classes only.
+- **Publishing:** unchanged: one publish sends both copies (SMARTTT and Attendance already take `SAT`).
+- **Frontend done:** copy tabs on the draft page (downloads follow the tab), the grid and the move panel use the copy's days and hours, the term form has the teaching hours, the term details show them, H7 in the rules list.
+- **Done when:** nothing further.
+
+### F-7 · Medium · A department's evening and weekend marks keep their own part of the week
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/weekend-classes-saturday)
+- **What changed (user's rule):** in the evening copy, a class its department marked **weekend** is taught on Saturday only, one marked **evening** on weekday evenings only; postgraduate classes with no mark use both (as in F-6). A class of rows with both marks may use either. Moving a weekend class to a weekday evening (or the reverse) is refused with H7, naming the hours: "BBM 110 #1 is outside Saturday (08:00-17:00)."
+- **Why it matters:** no API change (copies, grid and downloads are as in F-6). The term form's hints now say which classes each of the evening and Saturday hours are for.
+- **Done when:** nothing further.
+
+### F-8 · Medium · A B.Ed group listed by its letter only joins its subject-combination classes
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/combination-classes)
+- **What changed (Import published departments):** no endpoint or field changes. Attendance now sends a B.Ed group as one course per subject combination (`BED.GEOG/HIST`, sub-class `C`). A department listing the group by its letter only ("BACHELOR OF EDUCATION (SCIENCE) Y3S2 (C)") has its unit given to that letter's combination classes taking the unit's subject (MATH 242 to the combinations with MATH), its students shared evenly, so the same students aren't two classes. A unit naming no subject, or one none of the combinations takes, stays with the letter-only class (Arts and Science may use the same letter).
+- **Frontend:** the class rows list shows the combination classes; a letter-only class row may have no units.
+- **Done when:** nothing further.
+
+### F-9 · Low · A class may be in a group with 0 students
+- **Raised:** 2026-12-19, backend   **Status:** done (branch feature/option-classes)
+- **What changed:** nothing in the Generator's code: Attendance may now send `members[].students: 0` (Attendance GAPS F-29), for an option class (B.A. Y4S2 (ENGL)) in its class's common unit. Import keeps it as a member with 0: the class is kept free while the group meets, and its students aren't counted in the room's size. Test: `test_a_class_with_0_students_in_a_group_is_kept_free_and_not_counted`.
+- **Frontend:** a group's member list may show a class with 0 students.
+- **Done when:** nothing further.
+
+### F-10 · High · Adding a room on the Rooms page failed: "Some fields are missing or invalid."
+- **Raised:** 2026-12-20, backend   **Status:** done (branch fix/add-room-for-exams)
+- **Why:** the Add room form sends `for_exams: null` ("Used for exams: As the administrator set") for a new room, but `POST /api/rooms` took only `true`/`false`, so every room added by hand was refused with a 422 that named no field.
+- **What changed:** `POST /api/rooms` takes `for_exams: true | false | null`, as `PATCH /api/rooms/{id}` already did; null (or left out) follows the administrator. The frontend's `errorMessage()` now adds the fields a `VALIDATION_ERROR` names: "Some fields are missing or invalid. for exams: Input should be a valid boolean." Test: `test_a_room_added_on_the_rooms_page_follows_the_administrator_for_exams`.
+- **Frontend:** done in the same branch (`lib/api.ts`). Every form's 422 message now lists its fields.
+- **Done when:** deployed.
+
+### F-11 · High · A big term is solved in parts; the room check names the hours that fall short
+- **Raised:** 2026-12-20, backend   **Status:** done (branch fix/day-room-hours-and-chunked-solve)
+- **Why:** the first full term from Smart Attendance (3005 groups) died mid-solve on KENET's 4 GB vm-solver, then with one worker ended "No timetable was found in the time limit". The room check before solving pooled the day, evening and Saturday room-hours, so day classes that need more than the rooms' weekday 07:00-19:00 hours passed it, and the solver searched for a timetable that can't exist.
+- **What changed (backend):** (1) the H1 pre-check checks every combination of the term's hours; its message says which: "Classes of 1+ students need 7719 lecture hall-hours in the weekday teaching hours (07:00-19:00); rooms that size offer 6060." (2) A term of more than 1.5 x `SOLVER_PART_SESSIONS` sessions (default 600; 0 = never) has its times found in parts, hardest first (biggest classes; a class row's sessions kept together), each solved around the parts before it; a stuck part is solved again with the one before it. Rooms are then given to the whole term at once, and the whole timetable is checked against every hard rule as before. A part that still can't be placed fails the run (`failure.stage: "time"`): "The timetable is made in 6 parts; part 4 (512 classes, e.g. ...) couldn't be placed: ...".
+- **Frontend:** nothing needed. While solving in parts, `run.progress.phase` is `"time 3/6"` (the Term page already shows `phase seconds`), with new fields `progress.part` and `progress.parts` (numbers) for a progress bar if wanted.
+- **Done when:** deployed and the Director's term solves on KENET.
+- **Reply (2026-12-21, backend):** the teaching room-hour pre-check now counts rooms by type, not student-size bands; student counts no longer limit teaching-room assignments.
+
+### F-12 · High · Teaching rooms ignore enrolment and prioritize units shared by more class rows
+- **Raised:** 2026-12-21, backend   **Status:** done (9119ab0)
+- **What changed:** teaching generation/readiness and group proposals no longer require student counts. Teaching room capacity is not enforced for generation or manual moves; room type, availability, and no double-booking remain enforced. New proposal groups keep every class row together; the Director may still split groups. The solver gives preference to larger rooms for groups with more class rows. Exam seating continues to use student counts and exam-seat capacities.
+- **API:** `GET /api/drafts/{id}` cells now include `room_type` so the move panel can list only compatible room types. Example: `{ "unit_code": "COSC 103", "room_type": "lab", "room": "LAB 1", "students": 240 }`; capacity is not guaranteed by teaching generation. Existing `students` remains informational.
+- **Frontend:** remove student-count filtering from teaching room choices; display the shared-unit room preference score; allow a zero/unknown student count when editing group membership.
+- **Commit:** 9119ab0.
+- **Done when:** deployed and a unit shared by multiple class rows can be generated into the largest compatible room even when its recorded enrollment exceeds that room's seats; a unit without a student count is also ready to generate.

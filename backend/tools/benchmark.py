@@ -8,7 +8,7 @@ from scratch, and compare with the hand-made timetable on the same rules.
 The PDF has no room capacities, room types, class sizes, departments or
 lecturer counts, so the benchmark states its assumptions instead of
 inventing data:
-- room size (H3) and type (H4) are not modelled: every room fits every class;
+- room type (H4) is not modelled: every room is considered suitable for every class;
 - a unit's department is its code prefix (COSC, LAWP ...), and a
   department's lecturer count (H9) is the most classes it runs at once in
   the hand-made timetable, so the hand-made timetable meets H9 by definition;

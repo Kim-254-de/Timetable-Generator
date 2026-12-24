@@ -64,6 +64,7 @@ from app.services import (
     export,
     grouping,
     integration,
+    lecturers,
     master,
     runs,
     setup,
@@ -466,8 +467,11 @@ def term_runs(term_id: str, _me: Me, db: Db) -> dict[str, Any]:
 
 
 @router.get("/drafts/{draft_id}")
-def get_draft(draft_id: str, _me: Me, db: Db, view: str = Query("row")) -> dict[str, Any]:
-    return ok(drafts.grid(db, drafts.get_draft(db, draft_id), view))
+def get_draft(
+    draft_id: str, _me: Me, db: Db, view: str = Query("row"), copy: str | None = Query(None)
+) -> dict[str, Any]:
+    """The draft's grid; `copy` regular or evening shows that copy of the timetable alone."""
+    return ok(drafts.grid(db, drafts.get_draft(db, draft_id), view, copy))
 
 
 @router.patch("/drafts/{draft_id}/sessions/{key}")
@@ -510,16 +514,22 @@ EXPORTS = {
 
 
 @router.get("/drafts/{draft_id}/export.{fmt}")
-def export_draft(draft_id: str, fmt: str, identity: Me, db: Db, view: str = Query("row")) -> Response:
-    """The timetable as PDF, Word (.docx) or Excel (.xlsx), by class row, lecture hall or department."""
+def export_draft(
+    draft_id: str, fmt: str, identity: Me, db: Db, view: str = Query("row"), copy: str | None = Query(None)
+) -> Response:
+    """
+    The timetable as PDF, Word (.docx) or Excel (.xlsx), by class row, lecture hall or department:
+    one copy (`copy` regular: Monday-Friday; evening: weekday evenings and Saturday), or every class.
+    """
     if fmt not in EXPORTS:
         raise ApiError(404, "NOT_FOUND", "Downloads are .pdf, .docx or .xlsx.")
     media_type, build = EXPORTS[fmt]
     draft = drafts.get_draft(db, draft_id)
-    data = drafts.grid(db, draft, view)
+    data = drafts.grid(db, draft, view, copy)
     term = setup.get_term(db, str(draft.term_id))
     content = build(term, data, identity.full_name)
-    filename = f"teaching-timetable-{term.academic_year.replace('/', '-')}-S{term.semester}-{view}.{fmt}"
+    part = f"-{copy}" if copy else ""
+    filename = f"teaching-timetable-{term.academic_year.replace('/', '-')}-S{term.semester}{part}-{view}.{fmt}"
     return Response(
         content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
@@ -749,6 +759,12 @@ def attendance_terms(db: Db) -> dict[str, Any]:
 @router.get("/integrations/attendance/terms/{term_id}/times", dependencies=[AttendanceKey])
 def attendance_times(term_id: str, db: Db) -> dict[str, Any]:
     return ok(integration.teaching_times(db, setup.get_term(db, term_id)))
+
+
+@router.post("/integrations/attendance/terms/{term_id}/lecturers", dependencies=[AttendanceKey])
+def attendance_lecturers(term_id: str, db: Db, teaching: Teaching, smarttt: Smarttt) -> dict[str, Any]:
+    """A department named or changed lecturers: onto the groups, and the published timetable as a new version."""
+    return ok(lecturers.refresh(db, teaching, smarttt, setup.get_term(db, term_id)))
 
 
 @router.get("/integrations/attendance/terms/{term_id}/exam-draft", dependencies=[AttendanceKey])

@@ -6,21 +6,27 @@ import { DownloadMenu } from '@/components/DownloadMenu'
 import { TimetableGrid } from '@/components/TimetableGrid'
 import { PageTitle, btn } from '@/components/ui'
 import { errorBody, errorMessage } from '@/lib/api'
-import { DAYS, DAY_NAMES, FIRST_HOUR, HOURS, RULES, SCORE_LABELS, hh, slotDay, slotHour } from '@/lib/format'
+import { DAY_NAMES, RULES, SCORE_LABELS, hh, slotDay, slotHour } from '@/lib/format'
 import { exportUrl, useCopyDraft, useGrid, useMoveSession, usePublish, useResolve, useRooms, useTerm } from '@/lib/queries'
-import type { Cell, View } from '@/lib/types'
+import type { Cell, Copy, Day, View } from '@/lib/types'
 
 const VIEWS: [View, string][] = [['row', 'Class rows'], ['room', 'Rooms'], ['department', 'Departments']]
+/** The two copies one run makes; each is reviewed and downloaded on its own, and published together. */
+const COPIES: [Copy, string, string][] = [
+  ['regular', 'Regular classes', 'Monday-Friday'],
+  ['evening', 'Postgraduate & evening', 'Weekday evenings and Saturday'],
+]
 
 export function DraftPage() {
   const { termId = '', draftId = '' } = useParams()
   const navigate = useNavigate()
   const [view, setView] = useState<View>('row')
+  const [copyShown, setCopyShown] = useState<Copy>('regular')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Cell | null>(null)
   const [replaceUploaded, setReplaceUploaded] = useState(false)
   const [keepPublished, setKeepPublished] = useState(false)
-  const grid = useGrid(draftId, view)
+  const grid = useGrid(draftId, view, copyShown)
   const term = useTerm(termId)
   const move = useMoveSession(draftId)
   const resolve = useResolve(termId, draftId)
@@ -56,11 +62,13 @@ export function DraftPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <DownloadMenu note={`As shown: by ${VIEWS.find(([v]) => v === view)?.[1].toLowerCase()}`} items={[
-            { label: 'PDF', href: exportUrl(draftId, view, 'pdf') },
-            { label: 'Word', href: exportUrl(draftId, view, 'docx') },
-            { label: 'Excel', href: exportUrl(draftId, view, 'xlsx') },
-          ]} />
+          <DownloadMenu
+            note={`As shown: ${COPIES.find(([c]) => c === copyShown)?.[1].toLowerCase()}, by ${VIEWS.find(([v]) => v === view)?.[1].toLowerCase()}`}
+            items={[
+              { label: 'PDF', href: exportUrl(draftId, view, 'pdf', copyShown) },
+              { label: 'Word', href: exportUrl(draftId, view, 'docx', copyShown) },
+              { label: 'Excel', href: exportUrl(draftId, view, 'xlsx', copyShown) },
+            ]} />
           {editable ? (
             <>
               {(term.data?.publications.length ?? 0) > 0 && (
@@ -81,7 +89,7 @@ export function DraftPage() {
               )}
               <button onClick={() => publish.mutate(replaceUploaded)} disabled={!draft.publishable || publish.isPending}
                 className={btn.primary}
-                title={draft.publishable ? 'Approve this timetable and publish it (sent to SMARTTT when connected)' : 'Fix the hard-rule problems first'}>
+                title={draft.publishable ? 'Approve and publish both copies, regular and evening (sent to SMARTTT when connected)' : 'Fix the hard-rule problems first'}>
                 {publish.isPending ? 'Publishing…' : 'Approve and publish'}
               </button>
             </>
@@ -124,6 +132,16 @@ export function DraftPage() {
         </ul>
       )}
 
+      <div role="tablist" aria-label="Copy of the timetable" className="flex flex-wrap gap-2">
+        {COPIES.map(([c, label, when]) => (
+          <button key={c} role="tab" aria-selected={copyShown === c} onClick={() => setCopyShown(c)}
+            className={clsx('rounded-lg border px-3 py-2 text-left text-sm', copyShown === c ? 'border-brand bg-brand-soft' : 'border-line bg-card')}>
+            <span className="block font-semibold">{label} ({grid.data.copies[c]})</span>
+            <span className="block text-xs text-muted">{when}</span>
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap items-center gap-2">
         {VIEWS.map(([v, label]) => (
           <button key={v} onClick={() => setView(v)}
@@ -141,10 +159,10 @@ export function DraftPage() {
         </p>
       )}
 
-      <TimetableGrid entities={entities} view={view} editable={editable} highlight={highlight} onMove={doMove} onSelect={setSelected} />
+      <TimetableGrid entities={entities} days={grid.data.days} firstHour={grid.data.first_hour} hours={grid.data.hours} view={view} editable={editable} highlight={highlight} onMove={doMove} onSelect={setSelected} />
 
       {selected && (
-        <CellPanel cell={selected} termId={termId} editable={editable} onClose={() => setSelected(null)}
+        <CellPanel cell={selected} termId={termId} days={grid.data.days} firstHour={grid.data.first_hour} hours={grid.data.hours} editable={editable} onClose={() => setSelected(null)}
           onSave={(body) => move.mutate({ key: selected.key, ...body }, { onSuccess: () => setSelected(null) })}
           saving={move.isPending} />
       )}
@@ -154,6 +172,10 @@ export function DraftPage() {
 
 interface CellPanelProps {
   cell: Cell
+  /** The copy's days and hours: a class moves within them. */
+  days: Day[]
+  firstHour: number
+  hours: number
   termId: string
   editable: boolean
   saving: boolean
@@ -161,12 +183,12 @@ interface CellPanelProps {
   onSave: (body: { day?: string; start_time?: string; room_id?: string; pinned?: boolean }) => void
 }
 
-function CellPanel({ cell, termId, editable, saving, onClose, onSave }: CellPanelProps) {
+function CellPanel({ cell, termId, days, firstHour, hours, editable, saving, onClose, onSave }: CellPanelProps) {
   const rooms = useRooms(termId)
   const [day, setDay] = useState(cell.day)
   const [hour, setHour] = useState(Number(cell.start_time.slice(0, 2)))
   const [room, setRoom] = useState(cell.room_id)
-  const fitting = (rooms.data ?? []).filter((r) => cell.students == null || r.capacity >= cell.students)
+  const fitting = (rooms.data ?? []).filter((r) => cell.room_type == null || r.room_type === cell.room_type)
 
   return (
     <aside aria-label={`${cell.unit_code} ${cell.group}`} className="fixed inset-y-0 right-0 z-30 w-full max-w-sm space-y-4 border-l border-line bg-card p-5 shadow-xl">
@@ -181,12 +203,12 @@ function CellPanel({ cell, termId, editable, saving, onClose, onSave }: CellPane
         <>
           <label className="block text-sm">Day
             <select value={day} onChange={(e) => setDay(e.target.value as typeof day)} className="mt-1 w-full rounded-md border border-line px-2 py-1">
-              {DAYS.map((d) => <option key={d} value={d}>{DAY_NAMES[d]}</option>)}
+              {days.map((d) => <option key={d} value={d}>{DAY_NAMES[d]}</option>)}
             </select>
           </label>
           <label className="block text-sm">Starts at
             <select value={hour} onChange={(e) => setHour(Number(e.target.value))} className="mt-1 w-full rounded-md border border-line px-2 py-1">
-              {Array.from({ length: HOURS - cell.length + 1 }, (_, i) => FIRST_HOUR + i).map((h) => <option key={h} value={h}>{hh(h)}</option>)}
+              {Array.from({ length: Math.max(1, hours - cell.length + 1) }, (_, i) => firstHour + i).map((h) => <option key={h} value={h}>{hh(h)}</option>)}
             </select>
           </label>
           <label className="block text-sm">Room

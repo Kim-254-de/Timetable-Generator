@@ -42,7 +42,8 @@ See `SYSTEM_HANDOFF.md` for the whole platform.
    - **Departments**: code, name, school, number of lecturers (caps how many of
      its classes run at once). Shared by every term.
    - **Class rows**: programme, year, study semester, sub class, department,
-     number of students, unavailable hours.
+     optional student count, unavailable hours. Teaching room assignment does
+     not use student counts.
    - **Units**: code, title, owning department, hours per week, class length,
      room type, and the class rows that take it. A new unit starts as one whole
      class.
@@ -53,11 +54,13 @@ See `SYSTEM_HANDOFF.md` for the whole platform.
    lecturers); importing again updates in place and lists what changed. The
    tab shows which departments have and haven't published; you can generate
    without the missing ones.
-3. **Propose groups** (units entered here only): each unit is split so every
-   group fits the largest room of its type. Departments split their own units.
+3. **Propose groups** (units entered here only): each unit starts as one group
+   containing all its class rows, regardless of student counts or room capacity.
+   The Director can split it manually; departments' published groupings are kept.
+   Units shared by more class rows are prioritized for larger rooms.
 4. **Run** the solver in the background (a time limit, default 10 minutes).
    Each successful run is a new draft; failures say which rule and which class
-   row, room size or department made it impossible.
+   row, room type/availability or department made it impossible.
 5. **Review** the draft as grids per class row, room or department, with the
    soft-constraint scores. **Drag a class** to another hour, or change its room;
    every move is checked against the hard rules and refused with the reason if
@@ -208,14 +211,17 @@ Smart Attendance the exam sessions its invigilators open.
 ## Rules
 
 Hard (never broken): H1 one class per room per hour; H2 one class per class row
-per hour; H3 room big enough; H4 right room type; H5 every session scheduled
-once; H6 multi-hour sessions consecutive, same day and room; H7 Monday-Friday
-07:00-19:00 only; H8 not when the room or class row is unavailable; H9 a
-department runs at most as many classes with no lecturer named at once as it
-has lecturers; H10 pinned sessions stay; H13 a lecturer (one staff number,
-across every department) teaches one class at a time, from the first solve.
-Before solving, the pre-check names a lecturer given more hours than the week
-has and a group larger than every room of its type.
+per hour; H4 right room type (teaching-room capacity is not checked); H5 every
+session scheduled once; H6 multi-hour sessions consecutive, same day and room;
+H7 inside the regular/evening/Saturday teaching hours; H8 not when the room or
+class row is unavailable; H9 a department runs at most as many classes with no
+lecturer named at once as it has lecturers; H10 pinned sessions stay; H13 a
+lecturer (one staff number, across every department) teaches one class at a
+time, from the first solve.
+The solver ignores student counts for teaching-room assignment. It favors
+larger rooms for units taken by more class rows; it does
+not guarantee those rooms can seat every student. Exam seating still uses
+student counts and exam-seat capacities.
 
 A class row split across groups of one unit (GR A, GR B ...) may have the
 groups meet together or in turn, e.g. rotating labs; each student attends only
@@ -223,7 +229,8 @@ their own group, and the row's other classes keep clear of all of them.
 
 Soft (weighted, tunable per run): S1 gaps, S2 a group twice in a day, S3 more
 than 5 hours a day, S4 07:00 and after 17:00, S5 department peaks, S6 building
-changes, S7 empty seats, S8 (repairs) moving published sessions.
+changes, S7 reserving larger rooms for units taken by more class rows, S8
+(repairs) moving published sessions.
 
 ## Solver
 
@@ -238,7 +245,7 @@ hard-rule check of any timetable), `scoring.py`, `groups.py` (group proposal).
 `tests/fixtures/sep_dec_2026.json`; `tools/benchmark.py` re-solves it from
 scratch and compares with the hand-made timetable on the same rules. Room
 sizes, room types and lecturer counts are not in the PDF, so the benchmark
-leaves H3/H4 out and takes each department's peak from the hand-made timetable
+leaves H4 out and takes each department's peak from the hand-made timetable
 (stated in the tool). On a 4-core laptop with a 570 s limit:
 
 | | Hand-made | Solver |

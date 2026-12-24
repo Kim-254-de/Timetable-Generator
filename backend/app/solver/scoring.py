@@ -11,7 +11,7 @@ result). Each score counts occurrences, not weighted penalties:
   late_starts       sessions starting at 15:00 or later (reported for comparison)
   department_peak   S5 sum over departments of their busiest hour
   building_changes  S6 extra buildings a class row uses in a day
-  empty_seats       S7 empty seats across all sessions
+  shared_room_priority S7 capacity shortfall weighted by the number of class rows
   moved             S8 sessions not where they were (repair)
 """
 
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from app.solver.model import HOURS_PER_DAY, Placement, Problem, covered, slot_day, slot_hour
+from app.solver.model import DAYS, HOURS_PER_DAY, REGULAR, Placement, Problem, covered, slot_day, slot_hour
 
 
 def score(problem: Problem, placements: dict[str, Placement]) -> dict[str, float]:
@@ -39,7 +39,7 @@ def score(problem: Problem, placements: dict[str, Placement]) -> dict[str, float
             "late_starts",
             "department_peak",
             "building_changes",
-            "empty_seats",
+            "shared_room_priority",
             "moved",
         )
     }
@@ -55,22 +55,24 @@ def score(problem: Problem, placements: dict[str, Placement]) -> dict[str, float
             if room is not None:
                 buildings[(row_id, slot_day(p.start))].add(room.building)
         group_days[s.group_id].append(slot_day(p.start))
+        regular = s.schedule == REGULAR  # S4 and the start counts are about the regular day
         for t in hours:
             dept_load[(s.department_id, t)] += 1
-            if slot_hour(t) == 7 or slot_hour(t) >= 17:
+            if regular and (slot_hour(t) == 7 or slot_hour(t) >= 17):
                 result["edge_hours"] += 1
-        if slot_hour(p.start) == 7:
+        if regular and slot_hour(p.start) == 7:
             result["early_starts"] += 1
-        if slot_hour(p.start) >= 15:
+        if regular and slot_hour(p.start) >= 15:
             result["late_starts"] += 1
         room = rooms.get(p.room_id)
         if room is not None:
-            result["empty_seats"] += max(0, room.capacity - s.students)
+            largest = max((r.capacity for r in problem.rooms if r.room_type == s.room_type), default=room.capacity)
+            result["shared_room_priority"] += (largest - room.capacity) * s.audience_count
         if s.previous is not None and s.previous != p:
             result["moved"] += 1
 
     for slots in occupied.values():
-        for day in range(5):
+        for day in range(len(DAYS)):
             base = day * HOURS_PER_DAY
             day_slots = [base + h in slots for h in range(HOURS_PER_DAY)]
             result["long_day"] += max(0, sum(day_slots) - 5)
@@ -99,6 +101,6 @@ def weighted(problem: Problem, scores: dict[str, float]) -> float:
         + w.edge_hours * scores["edge_hours"]
         + w.department_peak * scores["department_peak"]
         + w.building_changes * scores["building_changes"]
-        + w.room_fit * scores["empty_seats"] / 10
+        + w.room_fit * scores["shared_room_priority"]
         + w.keep_previous * scores["moved"]
     )

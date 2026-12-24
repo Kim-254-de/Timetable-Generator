@@ -41,7 +41,7 @@ from app.models import (
     Term,
     UnitOffering,
 )
-from app.services.problem import room_type_for
+from app.services.problem import times
 
 ROOM_TYPES = ("lecture_hall", "lab", "seminar")
 
@@ -92,7 +92,24 @@ def term_dict(term: Term) -> dict[str, Any]:
         "prepared_by": term.prepared_by,
         "prepared_by_title": term.prepared_by_title,
         "default_session_length": term.default_session_length,
+        **{name: getattr(term, name) for name in HOUR_FIELDS},
     }
+
+
+# The Director's teaching hours (see app.solver.model.Hours), as (start, end) pairs.
+HOUR_PAIRS = (
+    ("day_start", "day_end", "Weekday teaching hours"),
+    ("evening_start", "evening_end", "Evening hours"),
+    ("saturday_start", "saturday_end", "Saturday hours"),
+)
+HOUR_FIELDS = tuple(name for start, end, _ in HOUR_PAIRS for name in (start, end))
+
+
+def _check_hours(term: Term) -> None:
+    for start, end, what in HOUR_PAIRS:
+        lo, hi = getattr(term, start), getattr(term, end)
+        if lo is not None and hi is not None and lo >= hi:
+            raise ApiError(422, "VALIDATION_ERROR", f"{what} must start before they end ({lo:02d}:00-{hi:02d}:00).")
 
 
 TERM_FIELDS = (
@@ -106,6 +123,7 @@ TERM_FIELDS = (
     "prepared_by",
     "prepared_by_title",
     "default_session_length",
+    *HOUR_FIELDS,
 )
 
 
@@ -117,6 +135,7 @@ def create_term(db: Session, identity: Identity, fields: dict[str, Any]) -> Term
     if duplicate is not None:
         raise ApiError(409, "TERM_EXISTS", f"{fields['academic_year']} semester {fields['semester']} already exists.")
     term = Term(smarttt_term_id=None, **{k: v for k, v in fields.items() if k in TERM_FIELDS and v is not None})
+    _check_hours(term)
     db.add(term)
     db.flush()
     audit(db, identity, "term.create", "term", str(term.id), None, term_dict(term))
@@ -127,8 +146,9 @@ def create_term(db: Session, identity: Identity, fields: dict[str, Any]) -> Term
 def update_term(db: Session, identity: Identity, term: Term, fields: dict[str, Any]) -> Term:
     before = term_dict(term)
     for key, value in fields.items():
-        if key in TERM_FIELDS:
+        if key in TERM_FIELDS and not (key in HOUR_FIELDS and value is None):
             setattr(term, key, value)
+    _check_hours(term)
     clash = db.scalar(
         select(Term).where(Term.academic_year == term.academic_year, Term.semester == term.semester, Term.id != term.id)
     )
@@ -226,9 +246,9 @@ def _local_published(db: Session, term: Term) -> dict[str, Any]:
         "sessions": [
             {
                 "key": s.key,
-                "day_of_week": ("MON", "TUE", "WED", "THU", "FRI")[s.start_slot // 12],
-                "start_time": f"{7 + s.start_slot % 12:02d}:00",
-                "end_time": f"{7 + s.start_slot % 12 + s.length:02d}:00",
+                "day_of_week": times(s.start_slot, s.length)[0],
+                "start_time": times(s.start_slot, s.length)[1],
+                "end_time": times(s.start_slot, s.length)[2],
                 "room_id": s.smarttt_room_id,
                 "lecturer_id": None,
                 "class_rows": [],
@@ -610,13 +630,7 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
                 }
             ],
         }
-    rows = {r.id: r for r in db.scalars(select(ClassRow).where(ClassRow.term_id == term.id))}
     offerings = list(db.scalars(select(UnitOffering).where(UnitOffering.term_id == term.id)))
-    biggest: dict[str, int] = defaultdict(int)
-    for room in snapshot.data["rooms"]:
-        if room["status"] == "active":
-            biggest[room["room_type"]] = max(biggest[room["room_type"]], room["capacity"])
-
     for o in offerings:
         if not o.weekly_hours or not o.session_length:
             problems.append(
@@ -643,17 +657,6 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
                         "message": f"{o.unit_code} {g.label or '(whole class)'} has no class rows.",
                     }
                 )
-            kind = room_type_for(o.unit_code, o.room_type, g.student_count, biggest)
-            if g.student_count > biggest.get(kind, 0):
-                problems.append(
-                    {
-                        "code": "group_too_big",
-                        "entity": o.unit_code,
-                        "message": f"{o.unit_code} {g.label or ''} has {g.student_count} students; the "
-                        f"largest {kind.replace('_', ' ')} seats "
-                        f"{biggest.get(kind, 0)}.",
-                    }
-                )
     known_departments = {int(d["id"]) for d in snapshot.data.get("departments") or []}
     for o in offerings:
         if known_departments and o.owning_department_id not in known_departments:
@@ -666,13 +669,6 @@ def readiness(db: Session, term: Term) -> dict[str, Any]:
             )
     if not offerings:
         problems.append({"code": "no_units", "message": "Add the units taught this term (Units tab)."})
-    used_rows = {link.class_row_id for o in offerings for link in o.class_rows}
-    for row_id in used_rows:
-        row = rows.get(row_id)
-        if row is not None and row.student_count is None:
-            problems.append(
-                {"code": "row_size", "entity": row.label, "message": f"{row.label}: enter the number of students."}
-            )
     return {
         "ready": not problems,
         "problems": problems[:500],
@@ -693,6 +689,7 @@ def class_row_dict(row: ClassRow) -> dict[str, Any]:
         "sub_class": row.sub_class,
         "student_count": row.student_count,
         "unavailable": row.unavailable,
+        "mode": row.mode or "regular",
         "from_allocator": row.allocator_ref is not None,
     }
 

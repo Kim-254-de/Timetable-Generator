@@ -34,8 +34,26 @@ TERM = SimpleNamespace(
 def _grid() -> dict[str, Any]:
     """Enough class rows for the teaching timetable to run over several pages."""
     cells = [
-        {"unit_code": "COSC 101", "group": "GR A", "room": "LH 1", "lecturer": "", "start_slot": 0, "length": 2},
-        {"unit_code": "COSC 102", "group": "", "room": "LH 2", "lecturer": "", "start_slot": 20, "length": 3},
+        {
+            "unit_code": "COSC 101",
+            "group": "GR A",
+            "room": "LH 1",
+            "lecturer": "",
+            "day": "MON",
+            "start_time": "07:00",
+            "start_slot": 0,
+            "length": 2,
+        },
+        {
+            "unit_code": "COSC 102",
+            "group": "",
+            "room": "LH 2",
+            "lecturer": "",
+            "day": "TUE",
+            "start_time": "15:00",
+            "start_slot": 23,
+            "length": 3,
+        },
     ]
     entities = [{"label": f"BSC.CS Y1S1 GR{i}", "cells": [{**c, "pinned": False} for c in cells]} for i in range(60)]
     return {

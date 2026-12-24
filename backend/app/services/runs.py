@@ -39,7 +39,7 @@ MODE_DEFAULTS: dict[RunMode, dict[str, int]] = {
 
 
 # A job may run this long past the solver's own limit (room phase, writing the draft).
-JOB_GRACE_SECONDS = 900
+JOB_GRACE_SECONDS = 3600
 # A queued run no worker has picked up within this long was lost (e.g. Redis restarted).
 QUEUE_WAIT = timedelta(hours=1)
 
@@ -329,8 +329,13 @@ def _solve(db: Session, run: Run) -> None:
         run.progress = {**info, "sessions": len(built.problem.sessions)}
         db.commit()
 
+    settings = get_settings()
     result = cpsat.solve(
-        built.problem, time_limit_s=run.time_limit_s, workers=get_settings().solver_workers, on_progress=progress
+        built.problem,
+        time_limit_s=run.time_limit_s,
+        workers=settings.solver_workers,
+        on_progress=progress,
+        part_size=settings.solver_part_sessions,
     )
     run.solve_seconds = result.solve_seconds
     run.finished_at = utcnow()
