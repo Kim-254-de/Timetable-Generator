@@ -34,8 +34,9 @@ def group(
         "label": label,
         "members": [{"course_id": c, "students": n} for c, n in members],
         "students": sum(n for _c, n in members),
+        # A lecturer from an allocation document has a name and no staff number.
         "lecturer": {"staff_number": staff, "name": name or f"Dr. {staff}", "employment_type": "full_time"}
-        if staff
+        if staff or name
         else None,
         "lecture_hours": hours.get("lecture_hours"),
         "practical_hours": hours.get("practical_hours"),

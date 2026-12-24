@@ -43,7 +43,7 @@ from app.models import (
 )
 from app.services.grouping import remove_group
 from app.services.master import FIRST_LOCAL_DEPARTMENT_ID, department_dict
-from app.services.problem import EVENING_MODES
+from app.services.problem import EVENING_MODES, lecturer_name_key
 from app.services.setup import audit, compact, row_label
 
 ROOM_TYPES = {"lecture_hall", "lab", "seminar"}
@@ -205,9 +205,6 @@ def upsert_class_rows(
     return rows
 
 
-_TITLES = re.compile(r"^(dr|mr|mrs|ms|miss|prof|sister|sr|rev)\b\.?\s*")
-
-
 def _lecturer_keys(g: dict[str, Any]) -> list[str]:
     """How a group's lecturer is known: by staff number, and by name without title or (FT)/(PT)."""
     lecturer = g.get("lecturer") or {}
@@ -215,10 +212,8 @@ def _lecturer_keys(g: dict[str, Any]) -> list[str]:
     staff = (lecturer.get("staff_number") or "").strip().upper()
     if staff:
         keys.append(f"staff:{staff}")
-    name = re.sub(r"\((?:ft|pt)\)", " ", (lecturer.get("name") or "").lower()).strip()
-    name = re.sub(r"[^a-z]", "", _TITLES.sub("", name))
-    # A name of a few letters ("Dr. STF/1") says nothing about who it is.
-    if len(name) >= 4:
+    name = lecturer_name_key(lecturer.get("name"))
+    if name:
         keys.append(f"name:{name}")
     return keys
 

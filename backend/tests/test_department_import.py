@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import DraftSession, Group, Publication
+from app.services.problem import lecturer_identity
 from app.solver.model import covered
 from tests.conftest import sign_in
 from tests.fake_teaching import FakeTeaching, course, group, unit
@@ -169,6 +170,76 @@ def test_a_lecturer_given_more_than_the_week_is_named_before_solving(client, tea
     assert run["status"] == "failed"
     reasons = run["failure"]["reasons"]
     assert any(r["rule"] == "H13" and "Dr. Busy is given 63 teaching hours" in r["message"] for r in reasons)
+
+
+def test_a_lecturer_without_a_staff_number_is_known_by_name():
+    by_name = {"janeotieno": "STF/9"}
+    assert lecturer_identity("stf/9 ", "Anyone", by_name) == "STF/9"
+    # Another group gives the name a staff number: that is who it is.
+    assert lecturer_identity(None, "Dr. Jane Otieno (FT)", by_name) == "STF/9"
+    assert lecturer_identity("", "jane  otieno", by_name) == "STF/9"
+    assert lecturer_identity(None, "Prof. Peter Kamami (PT)", by_name) == "name:peterkamami"
+    assert lecturer_identity(None, "Dr. X", by_name) is None
+    assert lecturer_identity(None, None, by_name) is None
+
+
+def test_a_lecturer_listed_by_name_in_two_departments_given_more_than_the_week_is_named(client, teaching):
+    """Allocation documents give no staff numbers; the same person in two departments' lists is one lecturer."""
+    sign_in(client)
+    term_id = new_term(client)
+    teaching.courses = [course(f"c{i}", "DCOMP" if i < 11 else "DEDU", f"BSC.P{i}", 50) for i in range(21)]
+
+    def units(start: int, stop: int, name: str) -> list[dict[str, Any]]:
+        return [
+            unit(f"u{i}", f"COSC {200 + i}", [f"c{i}"], [group(f"g{i}", "", [(f"c{i}", 50)], None, name)])
+            for i in range(start, stop)
+        ]
+
+    teaching.publish("DCOMP", "Computer Science", units(0, 11, "Dr. Jane Otieno (FT)"))
+    teaching.publish("DEDU", "Education", units(11, 21, "Jane Otieno"))
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "failed"
+    reasons = run["failure"]["reasons"]
+    h13 = [r["message"] for r in reasons if r["rule"] == "H13"]
+    assert any("Otieno" in m and "63 teaching hours" in m for m in h13), reasons
+
+
+def test_a_group_known_only_by_name_never_clashes_with_the_same_lecturers_other_classes(client, teaching, db):
+    sign_in(client)
+    term_id = new_term(client)
+    cs_and_ed(teaching)
+    # Education's allocation document names the same person, without a staff number.
+    teaching.publish(
+        "DEDU",
+        "Education",
+        [unit("u-edfo", "EDFO 111", ["c-ed1"], [group("g-edfo", "", [("c-ed1", 80)], None, "Jane Otieno")])],
+    )
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    run = ok(client.post("/api/runs", json={"term_id": term_id, "time_limit_s": 20}))
+    assert run["status"] == "succeeded", run
+    edfo = {g.id for g in db.scalars(select(Group).where(Group.lecturer_name == "Jane Otieno"))}
+    sessions = db.scalars(select(DraftSession).where(DraftSession.draft_id == uuid.UUID(run["draft_id"])))
+    named = [set(covered(s.start_slot, s.length)) for s in sessions if s.group_id in edfo]
+    slots = _lecturer_slots(db, run["draft_id"], "STF/9") + named
+    assert len(slots) == 4  # COSC 103 GR A and GR B, COSC 110 and EDFO 111
+    for i, a in enumerate(slots):
+        for b in slots[i + 1 :]:
+            assert not a & b
+
+    # The Director moving EDFO 111 onto her COSC 103 GR A hour (another class row) is refused for her.
+    grid = ok(client.get(f"/api/drafts/{run['draft_id']}?view=row"))
+    cells = {
+        c["unit_code"] + (" " + c["group"] if c.get("group") else ""): c for e in grid["entities"] for c in e["cells"]
+    }
+    edfo_cell = next(c for name, c in cells.items() if name.startswith("EDFO 111"))
+    cosc_a = next(c for name, c in cells.items() if name.startswith("COSC 103") and "A" in name.split()[-1])
+    moved = client.patch(
+        f"/api/drafts/{run['draft_id']}/sessions/{edfo_cell['key']}",
+        json={"day": cosc_a["day"], "start_time": cosc_a["start_time"]},
+    )
+    assert moved.status_code == 409, moved.text
+    assert "H13" in {v["rule"] for v in moved.json()["error"]["details"]["violations"]}
 
 
 def test_a_late_department_is_added_without_moving_published_classes(client, teaching, db):

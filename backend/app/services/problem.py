@@ -179,6 +179,47 @@ def _plain(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", text).upper()
 
 
+_TITLES = re.compile(r"^(dr|mr|mrs|ms|miss|prof|sister|sr|rev)\b\.?\s*")
+
+
+def lecturer_name_key(name: str | None) -> str | None:
+    """
+    A lecturer's name as it is compared: lower case, without a title or (FT)/(PT), letters only
+    ("Dr. Jane Otieno (FT)" -> "janeotieno"). None for a name of a few letters, which says nothing
+    about who it is ("Dr. STF/1").
+    """
+    text = re.sub(r"\((?:ft|pt)\)", " ", (name or "").lower()).strip()
+    text = re.sub(r"[^a-z]", "", _TITLES.sub("", text))
+    return text if len(text) >= 4 else None
+
+
+def lecturer_identity(staff_number: str | None, name: str | None, staff_by_name: dict[str, str]) -> str | None:
+    """
+    Who teaches a group, for H13 (one class at a time): the staff number; else the staff number
+    another group gives the same name; else the name. Lecturers read from allocation documents
+    have no staff number, and the same person may be listed by several departments.
+    """
+    staff = (staff_number or "").strip().upper()
+    if staff:
+        return staff
+    key = lecturer_name_key(name)
+    if key is None:
+        return None
+    return staff_by_name.get(key) or f"name:{key}"
+
+
+def staff_numbers_by_name(offerings: list[UnitOffering]) -> dict[str, str]:
+    """The staff number each lecturer's name is known by in the term, where any group gives one."""
+    found: dict[str, str] = {}
+    for offering in offerings:
+        for group in offering.groups:
+            staff = (group.lecturer_staff_number or "").strip().upper()
+            key = lecturer_name_key(group.lecturer_name)
+            if staff and key:
+                found.setdefault(key, staff)
+    return found
+
+
 def offering_tags(offerings: list[UnitOffering], department_codes: dict[int, str]) -> dict[uuid.UUID, str]:
     """
     Units sharing a code in one term each need their own session keys: the first (by department
@@ -238,7 +279,8 @@ def build_problem(
 ) -> Built:
     """
     The solver's problem. Every session carries its group's lecturer (staff
-    number), so no lecturer is put in two classes at once. A re-solve keeps
+    number, or the name when there is none: `lecturer_identity`), so no
+    lecturer is put in two classes at once. A re-solve keeps
     the Director's pinned sessions, and with `keep_published` every class of
     the published timetable, where they are.
     """
@@ -282,6 +324,7 @@ def build_problem(
     hours = term_hours(term)
     in_lab = lab_groups(term_offerings, solver_rooms, hours.window(REGULAR))
     evening = evening_rows(term_offerings, rows)
+    staff_by_name = staff_numbers_by_name(term_offerings)
     for offering in term_offerings:
         lengths = offering.session_lengths()
         for group in offering.groups:
@@ -290,7 +333,7 @@ def build_problem(
             for index, length in enumerate(lengths):
                 key = session_key(offering.unit_code, group.label, index, tags.get(offering.id, ""))
                 pinned = previous = None
-                lecturer = group.lecturer_staff_number
+                lecturer = (group.lecturer_staff_number or "").strip().upper() or None
                 if mode == RunMode.RESOLVE and keep_published and key in published:
                     p = published[key]
                     pinned = previous = Placement(
@@ -309,6 +352,7 @@ def build_problem(
                     if key in base_sessions and base_sessions[key].pinned:
                         b = base_sessions[key]
                         pinned = Placement(start=b.start_slot, room_id=b.smarttt_room_id)
+                lecturer = lecturer or lecturer_identity(None, group.lecturer_name, staff_by_name)
                 schedule, part = schedule_of(offering, group, evening)
                 label = f"{offering.unit_code}{' ' + group.label if group.label else ''} #{index + 1}"
                 sessions.append(
