@@ -681,3 +681,33 @@ def test_a_class_with_0_students_in_a_group_is_kept_free_and_not_counted(client,
     assert set(sessions) == {"COSL423", "ENGL417"}
     a, b = sessions["COSL423"], sessions["ENGL417"]
     assert not set(covered(a.start_slot, a.length)) & set(covered(b.start_slot, b.length))
+
+
+def test_a_classs_choose_one_electives_keep_their_list(client, teaching):
+    """
+    Education lists B.Ed Science Y3S2's Physics electives under "ELECTIVES: CHOOSE ONE": Attendance
+    sends the class's list with each of them, kept on the class row's place in each group so the
+    solver may teach the list's units at one time for it. A unit the whole class takes has none.
+    """
+    sign_in(client)
+    term_id = new_term(client)
+    teaching.courses = [{**course("c-mp", "DEDU", "BED.MATH/PHYS", 40, year=3), "sub_class": "G"}]
+
+    def listed(g: dict[str, Any]) -> dict[str, Any]:
+        return {**g, "members": [{**m, "elective": "d5c75|option|PHYS|3"} for m in g["members"]]}
+
+    teaching.publish(
+        "DEDU",
+        "Education",
+        [
+            unit("u-372", "PHYS 372", ["c-mp"], [listed(group("g-372", "GR A", [("c-mp", 40)], "STF/1"))]),
+            unit("u-362", "PHYS 362", ["c-mp"], [listed(group("g-362", "", [("c-mp", 40)], None))]),
+            unit("u-321", "EDCI 321", ["c-mp"], [group("g-321", "GR G", [("c-mp", 40)], "STF/2")]),
+        ],
+    )
+    ok(client.post(f"/api/terms/{term_id}/departments/import"))
+    lists = {
+        o["unit_code"]: sorted({m["elective"] for g in o["groups"] for m in g["members"]}, key=str)
+        for o in ok(client.get(f"/api/terms/{term_id}/offerings"))
+    }
+    assert lists == {"PHYS 372": ["d5c75|option|PHYS|3"], "PHYS 362": ["d5c75|option|PHYS|3"], "EDCI 321": [None]}

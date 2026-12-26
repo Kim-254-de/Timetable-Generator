@@ -724,6 +724,7 @@ def group_dict(g: Group, rows: dict[Any, ClassRow]) -> dict[str, Any]:
                 "class_row_id": str(m.class_row_id),
                 "label": rows[m.class_row_id].label if m.class_row_id in rows else None,
                 "students": m.students,
+                "elective": m.elective,
             }
             for m in g.members
         ],

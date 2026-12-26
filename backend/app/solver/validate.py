@@ -76,7 +76,7 @@ def check(problem: Problem, placements: dict[str, Placement]) -> list[Violation]
                 row = rows.get(row_id)
                 if row is not None and t in row.unavailable:
                     out.append(Violation("H8", f"{row.label} is unavailable on {_when(t)} ({s.label}).", (s.key,)))
-                row_use[(row_id, t)][s.offering_id][s.group_id].append(s.key)
+                row_use[(row_id, t)][s.row_part(row_id)][s.group_id].append(s.key)
             if s.lecturer_id:
                 lecturer_use[(s.lecturer_id, t)].append(s.key)
             else:

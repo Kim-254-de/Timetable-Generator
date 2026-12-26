@@ -145,6 +145,20 @@ class Session:
     part: str = ""
     # Number of distinct class rows in this group; broader units prefer larger rooms.
     audience_count: int = 1
+    # (class row, list) for each row taking this unit from a "choose one" elective list: each of the
+    # row's students takes one unit of the list, so the list's units may meet at one time (H2).
+    electives: tuple[tuple[str, str], ...] = ()
+
+    def row_part(self, row_id: str) -> str:
+        """
+        What this session is, for one of its class rows (H2): its unit, whose groups a student sits
+        only one of, or the row's elective list, whose units a student takes only one of. Sessions of
+        one part may meet together for the row; the row's other classes keep clear of all of them.
+        """
+        for row, listed in self.electives:
+            if row == row_id:
+                return f"elective:{listed}"
+        return self.offering_id
 
 
 @dataclass(frozen=True)

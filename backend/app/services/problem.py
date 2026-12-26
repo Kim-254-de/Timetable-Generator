@@ -368,6 +368,7 @@ def build_problem(
                         length=length,
                         room_type=room_type_for(offering.unit_code, offering.room_type, group.id in in_lab),
                         audience_count=max(1, len(group.members)),
+                        electives=tuple(sorted((str(m.class_row_id), m.elective) for m in group.members if m.elective)),
                         pinned=pinned,
                         previous=previous,
                         lecturer_id=lecturer,

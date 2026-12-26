@@ -529,6 +529,8 @@ def _import_unit(
         }
         # Two departments' courses of one class are one class row: it sits once, with the larger number.
         by_row: dict[uuid.UUID, int] = {}
+        # A class's "choose one" elective list for this unit (its units may meet at one time for it).
+        elective: dict[uuid.UUID, str | None] = {}
         for m in g["members"]:
             if m["course_id"] in rows:
                 targets = as_rows(m["course_id"])
@@ -537,15 +539,18 @@ def _import_unit(
                 for i, row in enumerate(targets):
                     share = n // len(targets) + (1 if i < n % len(targets) else 0)
                     by_row[row.id] = max(by_row.get(row.id, 0), share)
-        members = sorted(by_row.items())
+                    # A row two departments' classes share takes the unit from a list only when both say so.
+                    listed = (m.get("elective") or None) and str(m["elective"])[:200]
+                    elective[row.id] = listed if elective.get(row.id, listed) == listed else None
+        members = sorted((row_id, n, elective.get(row_id)) for row_id, n in by_row.items())
         if group is None:
             group = Group(**values)
             offering.groups.append(group)
             what = what or "changed"
         elif _set(group, values):
             what = what or "changed"
-        if sorted((m.class_row_id, m.students) for m in group.members) != members:
-            group.members = [GroupClassRow(class_row_id=row_id, students=n) for row_id, n in members]
+        if sorted((m.class_row_id, m.students, m.elective) for m in group.members) != members:
+            group.members = [GroupClassRow(class_row_id=row_id, students=n, elective=e) for row_id, n, e in members]
             what = what or "changed"
         db.flush()
         kept.add(group.id)

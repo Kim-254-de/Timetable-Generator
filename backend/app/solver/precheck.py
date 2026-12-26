@@ -113,11 +113,12 @@ def run(problem: Problem) -> list[Finding]:
             )
 
     # H2: a class row's hours must fit in its free hours of the week. A row
-    # split across groups of one unit needs at least its busiest group's hours.
+    # split across groups of one unit, or taking one of a "choose one" elective
+    # list, needs at least its busiest group's hours.
     group_hours: dict[tuple[str, str, str], int] = defaultdict(int)
     for s in problem.sessions:
         for row_id in s.class_row_ids:
-            group_hours[(row_id, s.offering_id, s.group_id)] += s.length
+            group_hours[(row_id, s.row_part(row_id), s.group_id)] += s.length
     per_offering: dict[tuple[str, str], int] = defaultdict(int)
     for (row_id, offering_id, _group), hours in group_hours.items():
         per_offering[(row_id, offering_id)] = max(per_offering[(row_id, offering_id)], hours)

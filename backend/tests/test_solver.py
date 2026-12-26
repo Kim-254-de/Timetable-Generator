@@ -128,6 +128,51 @@ def test_split_row_groups_may_share_an_hour():
     assert {v.rule for v in check(same_group, clash)} == {"H2"}
 
 
+def test_a_rows_choose_one_electives_may_share_its_only_free_hours():
+    # R1 has two free hours in the week and two electives of one "choose one" list (each student
+    # takes one): they meet together then. Without the list they couldn't both be placed.
+    free = {slot(1, 10), slot(1, 11)}
+    rows = [ClassRow(id="R1", label="R1", unavailable=frozenset(t for t in range(SLOTS) if t not in free))]
+    listed = (("R1", "BED-Y3S2|PHYS|1"),)
+    electives = [_session(code, ("R1",), offering=code, electives=listed) for code in ("PHYS372", "PHYS362")]
+    problem = Problem(
+        rooms=[_room("STB 1"), _room("STB 2")],
+        class_rows=rows,
+        sessions=electives,
+        department_capacity={1: 10},
+        weights=Weights(),
+    )
+    assert [f for f in precheck.run(problem) if f.rule == "H2"] == []
+    result = cpsat.solve(problem, time_limit_s=10, workers=2)
+    assert result.status in ("OPTIMAL", "FEASIBLE"), result.failure
+    assert {p.start for p in result.placements.values()} == {slot(1, 10)}
+    assert check(problem, result.placements) == []
+
+    plain = [_session(code, ("R1",), offering=code) for code in ("PHYS372", "PHYS362")]
+    without = Problem(
+        rooms=problem.rooms, class_rows=rows, sessions=plain, department_capacity={1: 10}, weights=Weights()
+    )
+    assert {f.rule for f in precheck.run(without)} == {"H2"}
+
+
+def test_a_rows_other_classes_keep_clear_of_its_electives():
+    listed = (("R1", "L1"),)
+    a = _session("PHYS372", ("R1",), offering="PHYS372", electives=listed)
+    b = _session("PHYS362", ("R1",), offering="PHYS362", electives=listed)
+    core = _session("EDCI321", ("R1",))
+    problem = _problem([a, b, core])
+    at = slot(2, 8)
+    together = {"PHYS372": Placement(at, "STB 1"), "PHYS362": Placement(at, "STB 2")}
+    assert check(_problem([a, b]), together) == []
+    clash = {**together, "EDCI321": Placement(at, "STB 1"), "PHYS362": Placement(slot(3, 8), "STB 2")}
+    assert {v.rule for v in check(problem, clash)} >= {"H2"}
+    # Another row taking one of them as a plain unit still keeps it clear of its own classes.
+    other = _session("PHYS362", ("R1", "R2"), offering="PHYS362", electives=listed)
+    r2_core = _session("PHYS326", ("R2",))
+    both = {"PHYS362": Placement(at, "STB 1"), "PHYS326": Placement(at, "STB 2")}
+    assert {v.rule for v in check(_problem([other, r2_core]), both)} == {"H2"}
+
+
 def test_department_capacity_limits_parallel_classes():
     sessions = [_session(f"U{i}", (f"R{i}",), dept=1) for i in range(3)]
     problem = _problem(sessions, rooms=[_room(f"X{i}") for i in range(3)], rows=("R0", "R1", "R2"), capacity={1: 1})

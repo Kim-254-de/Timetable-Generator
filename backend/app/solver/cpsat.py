@@ -189,7 +189,8 @@ def _build_phase1(
     # several groups of one unit, each student attends only their group, so
     # the sibling groups may meet together or at different times; the row's
     # other classes keep clear of all of them, and each group's own sessions
-    # never overlap.
+    # never overlap. A row's "choose one" elective list is the same: each
+    # student takes one unit of it (Session.row_part).
     by_row: dict[str, list[TimeUnit]] = defaultdict(list)
     for u in units:
         for row_id in u.row_ids:
@@ -199,7 +200,7 @@ def _build_phase1(
         label = rows[row_id].label if row_id in rows else row_id
         by_offering: dict[str, list[TimeUnit]] = defaultdict(list)
         for u in row_units:
-            by_offering[u.sessions[0].offering_id].append(u)
+            by_offering[u.sessions[0].row_part(row_id)].append(u)
         occupancy: list[list[Expr]] = [[] for _ in range(SLOTS)]
         for offering_units in by_offering.values():
             groups = {u.sessions[0].group_id for u in offering_units}

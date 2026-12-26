@@ -315,6 +315,10 @@ class GroupClassRow(Base):
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
     class_row_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("class_rows.id", ondelete="CASCADE"), primary_key=True)
     students: Mapped[int] = mapped_column(Integer)
+    # The "choose one" list of electives the class row takes this unit from, as the department's
+    # allocation listed it: each student takes one unit of the list, so the list's units may meet at
+    # one time for this row (H2). None for a unit the whole row takes.
+    elective: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class Run(Base):
